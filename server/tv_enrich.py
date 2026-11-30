@@ -82,3 +82,109 @@ def itunes_match(artist: str, title: str, duration: float, album: str = "") -> d
             return best[1]
     return None
 
+
+def lrclib_lyrics(artist: str, title: str, album: str, duration: float) -> str:
+    """Synced lyrics if LRCLIB has them, else plain lyrics, else ''."""
+    a = _first_artist(artist)
+    params = {"artist_name": a, "track_name": title}
+    if album:
+        params["album_name"] = album
+    if duration:
+        params["duration"] = str(round(duration))
+    try:
+        j = _get_json("https://lrclib.net/api/get?" + urllib.parse.urlencode(params))
+        if not j.get("instrumental"):
+            return (j.get("syncedLyrics") or j.get("plainLyrics") or "").strip()
+        return ""
+    except Exception:
+        pass
+    try:  # looser search, closest length wins
+        hits = _get_json("https://lrclib.net/api/search?" + urllib.parse.urlencode({"track_name": _norm(title), "artist_name": a}))
+        hits = [h for h in hits if not h.get("instrumental") and (h.get("syncedLyrics") or h.get("plainLyrics"))
+                and (not duration or abs((h.get("duration") or 0) - duration) <= 4)]
+        hits.sort(key=lambda h: (not h.get("syncedLyrics"), abs((h.get("duration") or 0) - duration)))
+        if hits:
+            return (hits[0].get("syncedLyrics") or hits[0].get("plainLyrics") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _has_picture(path: Path, ffmpeg: str) -> bool:
+    r = subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-i", str(path), "-an", "-map", "0:v:0?",
+                        "-frames:v", "1", "-f", "null", "-"], capture_output=True, timeout=60)
+    # with no picture stream ffmpeg reports "Output file does not contain any stream"
+    return r.returncode == 0 and b"does not contain any stream" not in r.stderr
+
+
+def _spotify_embed(kind: str, sid: str) -> dict:
+    """Public metadata from Spotify's embed page (no account needed)."""
+    req = urllib.request.Request(f"https://open.spotify.com/embed/{kind}/{sid}", headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        html = r.read().decode("utf-8", errors="replace")
+    m = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html, re.S)
+    return json.loads(m.group(1))["props"]["pageProps"]["state"]["data"]["entity"] if m else {}
+
+
+def tag_from_spotify(folder: Path) -> int:
+    """Sunnify's Opus files carry no tags. Its manifest maps each file to its Spotify track id, so write
+    title, artists, album, year and track number from Spotify, and save Spotify's cover as "<song>.jpg"."""
+    import mutagen
+    tagged = 0
+    albums: dict[str, dict] = {}
+    for manifest in Path(folder).rglob(".sunnify-manifest.jsonl"):
+        for line in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                row = json.loads(line)
+                p = Path(row["file"])
+                p = p if p.is_absolute() else manifest.parent / p
+                if not p.exists():
+                    continue
+                f = mutagen.File(p, easy=True)
+                if f is None:
+                    continue
+                if f.tags is None:
+                    f.add_tags()
+                if f.tags.get("title") and f.tags.get("album") and p.with_suffix(".jpg").exists():
+                    continue
+                e = _spotify_embed("track", row["id"])
+                if not e:
+                    continue
+                time.sleep(0.3)
+                artists = [a["name"] for a in e.get("artists", []) if a.get("name")]
+                f.tags["title"] = e.get("name") or e.get("title") or ""
+                if artists:
+                    f.tags["artist"] = ", ".join(artists)
+                year = (e.get("releaseDate") or {}).get("isoString", "")[:4]
+                if year.isdigit():
+                    f.tags["date"] = year
+                rel = e.get("relatedEntityUri") or ""
+                if rel.startswith("spotify:album:"):
+                    aid = rel.split(":")[-1]
+                    if aid not in albums:
+                        try:
+                            albums[aid] = _spotify_embed("album", aid)
+                            time.sleep(0.3)
+                        except Exception:
+                            albums[aid] = {}
+                    al = albums[aid]
+                    if al.get("name"):
+                        f.tags["album"] = al["name"]
+                    al_artists = [a["name"] for a in (al.get("artists") or []) if a.get("name")]
+                    if al_artists:
+                        f.tags["albumartist"] = al_artists[0]
+                    for i, t in enumerate((al.get("trackList") or []), 1):
+                        if str(t.get("uri", "")).endswith(row["id"]):
+                            f.tags["tracknumber"] = str(i)
+                f.save()
+                images = sorted((e.get("visualIdentity") or {}).get("image") or [], key=lambda i: i.get("maxWidth") or 0)
+                if images and not p.with_suffix(".jpg").exists():
+                    big = [i for i in images if (i.get("maxWidth") or 0) >= 300] or images
+                    req = urllib.request.Request(big[-1]["url"], headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=20) as r:
+                        p.with_suffix(".jpg").write_bytes(r.read())
+                tagged += 1
+            except Exception:
+                continue
+    return tagged
+
