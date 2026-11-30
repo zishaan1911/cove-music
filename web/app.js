@@ -367,3 +367,75 @@ audio.addEventListener('timeupdate', () => {
   if (S.panel === 'lyrics') highlightLyrics();
   if (Date.now() - lastSave > 5000) { lastSave = Date.now(); saveSession(); }
 });
+let seeking = false;
+$('#seek').addEventListener('input', () => { seeking = true; const d = audio.duration || 0; $('#t-pos').textContent = fmt(($('#seek').value / 1000) * d); });
+$('#seek').addEventListener('change', () => { const d = audio.duration || 0; if (d) audio.currentTime = ($('#seek').value / 1000) * d; seeking = false; });
+$('#volume').value = Math.round(audio.volume * 100);
+$('#volume').addEventListener('input', e => { Listen.base = e.target.value / 100; store.set('volume', Listen.base); fillRange(e.target); });
+fillRange($('#volume'));
+$('#seek').addEventListener('input', e => fillRange(e.target));
+$('#btn-shuffle').innerHTML = IC.shuffle(20); $('#btn-prev').innerHTML = IC.prev(22); $('#btn-next').innerHTML = IC.next(22);
+$('#btn-repeat').innerHTML = IC.repeat(20); $('#btn-lyrics').innerHTML = IC.lyrics(20); $('#btn-queue').innerHTML = IC.queue(20); $('#btn-sleep').innerHTML = IC.moon(20); $('#btn-mini').innerHTML = IC.mini(20);
+$('#btn-next-m').innerHTML = IC.next(24); $('#btn-play-m').innerHTML = IC.play(24);
+updatePlayButton();
+$('#btn-play-m').onclick = e => { e.stopPropagation(); togglePlay(); };
+$('#btn-next-m').onclick = e => { e.stopPropagation(); next(); };
+$('#btn-play').onclick = togglePlay;
+$('#btn-next').onclick = () => next();
+$('#btn-prev').onclick = prev;
+$('#btn-shuffle').onclick = toggleShuffle;
+$('#btn-repeat').onclick = cycleRepeat;
+$('#btn-queue').onclick = () => togglePanel('queue');
+$('#btn-lyrics').onclick = () => togglePanel('lyrics');
+$('#btn-sleep').onclick = () => openSleep();
+$('#btn-mini').onclick = () => Mini.toggle();
+$('#btn-mini').hidden = !('documentPictureInPicture' in window);
+$('#np-like').onclick = () => { const s = current(); if (s) toggleLike(s.id); };
+$('#np-info').onclick = () => openNow();
+$('#np-info').onkeydown = e => { if (e.key === 'Enter') openNow(); };
+
+if ('mediaSession' in navigator) {
+  const ms = navigator.mediaSession;
+  ms.setActionHandler('play', () => audio.play());
+  ms.setActionHandler('pause', () => audio.pause());
+  ms.setActionHandler('previoustrack', prev);
+  ms.setActionHandler('nexttrack', () => next());
+  try { ms.setActionHandler('seekto', d => { audio.currentTime = d.seekTime; }); } catch { /* older browsers */ }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches('#req-url, #req-name')) { e.preventDefault(); sendRequest(); return; }
+  if (e.target.matches('input, textarea') || e.altKey) return;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'ArrowRight' && e.ctrlKey) next();
+  else if (e.key === 'ArrowLeft' && e.ctrlKey) prev();
+  else if (e.key === 'ArrowRight') audio.currentTime += 5;
+  else if (e.key === 'ArrowLeft') audio.currentTime -= 5;
+  else if (e.key === '/') { e.preventDefault(); go('search'); }
+});
+
+// ---------------------------------------------------------------- listening: radio, sleep timer, fades, equalizer, stats
+// Ten bands an octave apart, ±12 dB. Same bands and presets as the Android app.
+const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const EQ_LABELS = ['32', '64', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
+const EQ_Q = 1.41; // one octave wide
+const EQ_PRESETS = {
+  'Flat': [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  'Bass Boost': [6, 5, 4, 2, 0, 0, 0, 0, 0, 0],
+  'Bass Reducer': [-6, -5, -4, -2, 0, 0, 0, 0, 0, 0],
+  'Treble Boost': [0, 0, 0, 0, 0, 0, 1, 3, 5, 6],
+  'Treble Reducer': [0, 0, 0, 0, 0, 0, -1, -3, -5, -6],
+  'Vocal': [-3, -2, -1, 0, 2, 4, 4, 3, 1, 0],
+  'Rock': [5, 4, 3, 1, -1, -1, 1, 3, 4, 5],
+  'Pop': [-1, 0, 2, 3, 4, 3, 1, 0, -1, -1],
+  'Hip-Hop': [6, 5, 2, 3, -1, -1, 1, 0, 2, 3],
+  'Electronic': [5, 4, 1, 0, -2, 1, 0, 2, 4, 5],
+  'Bollywood': [3, 3, 1, 0, 1, 2, 3, 2, 2, 1],
+  'Acoustic': [3, 3, 2, 1, 1, 1, 2, 3, 2, 1],
+  'Classical': [4, 3, 2, 1, -1, -1, 0, 2, 3, 4],
+  'Jazz': [3, 2, 1, 2, -1, -1, 0, 1, 2, 3],
+  'Loudness': [5, 4, 2, 0, -1, -1, 0, 2, 4, 5],
+  'Podcast': [-4, -3, -1, 1, 3, 4, 3, 1, -1, -3],
+  'Small Speakers': [5, 5, 4, 2, 0, -1, 0, 1, 2, 2],
+  'Late Night': [-5, -4, -2, 0, 1, 2, 1, 0, -2, -3],
+};
