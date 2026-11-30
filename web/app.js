@@ -859,3 +859,82 @@ function renderRequests() {
 
 // Request -> Sunnify download -> genre, lyrics, covers -> upload (desktop app; the work happens in the app itself).
 function fetchCell(x) {
+  const f = S.fetch?.items?.find(i => i.id === x.id);
+  if (f && !['done', 'error'].includes(f.status)) {
+    const line = { queued: 'Waiting…', downloading: `Downloading… ${f.found || ''}`, details: `Adding covers & lyrics ${f.enriched}/${f.total}`, uploading: 'Uploading…', waiting: f.error || 'Paused' }[f.status];
+    return `<span class="fetch-st busy"><i class="spin"></i>${esc(line)}</span>${f.status === 'uploading' ? '' : '<button class="pill" data-req="stop">Stop</button>'}`;
+  }
+  if (f?.status === 'error') return `<span class="fetch-st bad" title="${esc(f.error)}">${esc(f.error)}</span>${x.done ? '' : '<button class="pill" data-req="fetch">Retry</button>'}`;
+  if (f?.status === 'done') return `<span class="fetch-st ok">${f.added ? `Added ${f.added} song${f.added > 1 ? 's' : ''}` : 'Nothing new'}${f.already ? ` · ${f.already} already in library` : ''}${f.missing ? ` · ${f.missing} not found` : ''}</span>`;
+  if (x.done) return x.added != null ? `<span class="fetch-st ok">Added ${x.added}</span>` : '';
+  if (x.kind === 'artist' || !S.fetch?.available) return '';
+  return '<button class="pill fetch-go" data-req="fetch">Download &amp; add</button>';
+}
+async function loadFetch() {
+  try { S.fetch = await (await fetch('api/fetch')).json(); } catch { S.fetch = null; }
+  renderFetchBar(); renderRequests(); watchFetch();
+}
+function renderFetchBar() {
+  const el = $('#fetch-bar'); if (!el) return;
+  const f = S.fetch;
+  if (!f) { el.innerHTML = ''; return; }
+  if (!f.available) { el.innerHTML = '<div class="fetch-bar"><span class="set-note" style="margin:0">Install Sunnify (Sunnify-Windows-CLI.exe in Downloads) to download requests automatically.</span></div>'; return; }
+  const pending = (S.requests || []).filter(x => !x.done && x.kind !== 'artist').length;
+  el.innerHTML = `<div class="fetch-bar">
+    <label class="fetch-auto"><input type="checkbox" id="fetch-auto"${f.auto ? ' checked' : ''}><span><b>Add new requests automatically</b><br>Checks every 10 minutes while this app is open. Downloads, adds covers, genres and lyrics, then uploads.</span></label>
+    <button class="btn primary" id="fetch-all"${pending ? '' : ' disabled'}>Add all pending${pending ? ` (${pending})` : ''}</button></div>`;
+  $('#fetch-auto').onchange = e => startFetch({ auto: e.target.checked }, true);
+  $('#fetch-all').onclick = () => startFetch({ pending: true });
+}
+async function startFetch(body, quiet) {
+  try {
+    const r = await fetch('api/fetch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return toast(j.error || 'Couldn\'t start that.');
+    S.fetch = j;
+    if (body.cancel) toast('Stopped. What it downloaded was deleted.');
+    else if (!quiet) toast(j.queued ? `Getting ${j.queued} request${j.queued > 1 ? 's' : ''}…` : 'Nothing new to get.');
+    else toast(j.auto ? 'New requests will be added automatically' : 'Automatic adding is off');
+    renderFetchBar(); renderRequests(); watchFetch();
+  } catch { toast('Couldn\'t start that.'); }
+}
+function watchFetch() {
+  clearTimeout(watchFetch.t);
+  const active = () => S.fetch?.items?.some(i => !['done', 'error'].includes(i.status));
+  if (!active()) return;
+  watchFetch.t = setTimeout(async () => {
+    const before = active();
+    try { S.fetch = await (await fetch('api/fetch')).json(); } catch { /* keep polling */ }
+    if (before && !active()) { loadRequests(); loadLibrary().then(() => { renderSidebar(); }).catch(() => {}); }
+    renderRequests(); renderFetchBar();
+    watchFetch();
+  }, 1500);
+}
+
+// ---------------------------------------------------------------- People & Stats (owner, desktop app only)
+function peoplePage() {
+  setTimeout(loadPeople);
+  return `<div class="page"><h1>People &amp; Stats</h1><p class="set-note" style="margin:6px 0 16px">Everyone who signed in with Google. People who listen without signing in aren't tracked.</p><div id="people"><div class="empty" style="padding-left:0">Loading…</div></div></div>`;
+}
+async function loadPeople() {
+  const el = $('#people'); if (!el) return;
+  try {
+    const r = await fetch('api/admin');
+    if (r.status === 403) { el.innerHTML = '<div class="empty" style="padding-left:0">This computer doesn\'t have the owner key.</div>'; return; }
+    if (!r.ok) throw new Error();
+    renderPeople(el, await r.json());
+  } catch { el.innerHTML = '<div class="empty" style="padding-left:0">Couldn\'t load stats. Check your connection.</div>'; }
+}
+function renderPeople(el, d) {
+  const t = d.totals || {};
+  const since = ms => !ms ? '—' : ago(ms);
+  const tile = (n, l) => `<div class="tile"><b>${Number(n || 0).toLocaleString()}</b><span>${l}</span></div>`;
+  // Plays per day, last 30 days (everyone).
+  const days = [...Array(30)].map((_, i) => { const dt = new Date(Date.now() - (29 - i) * 86400000).toISOString().slice(0, 10); return [dt, (d.daily || {})[dt] || 0]; });
+  const max = Math.max(1, ...days.map(x => x[1]));
+  const chart = `<div class="spark" role="img" aria-label="Plays per day, last 30 days">${days.map(([dt, n]) =>
+    `<i style="height:${Math.max(3, n / max * 100)}%" title="${dt}: ${n} plays"></i>`).join('')}</div><div class="spark-x"><span>30 days ago</span><span>Today</span></div>`;
+  // Most played across everyone, named from this computer's own library.
+  const top = Object.entries(d.songPlays || {}).sort((a, b) => b[1] - a[1]).map(([id, n]) => [S.byId.get(id), n]).filter(([s]) => s).slice(0, 10);
+  const artists = {}; Object.entries(d.songPlays || {}).forEach(([id, n]) => { const s = S.byId.get(id); if (s) artists[s.artist] = (artists[s.artist] || 0) + n; });
+  const topArtists = Object.entries(artists).sort((a, b) => b[1] - a[1]).slice(0, 5);
