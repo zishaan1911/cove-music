@@ -78,3 +78,29 @@ fun SettingsScreen() {
 
     var showSecret by rememberSaveable { mutableStateOf(false) }
     var formError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun saveNavidrome() {
+        val url = Navidrome.normalizeServer(server)
+        if (url.isBlank() || username.isBlank()) { formError = "Enter the server address and username."; return }
+        val sameAccount = url == cfg.serverUrl && username.trim() == cfg.username && cfg.ndToken.isNotBlank()
+        if (password.isEmpty() && !sameAccount) { formError = "Enter your password."; return }
+        val (t, s) = if (password.isEmpty()) cfg.ndToken to cfg.ndSalt else Navidrome.tokenFor(password)
+        val candidate = cfg.copy(kind = SourceKind.NAVIDROME, serverUrl = url, username = username.trim(), ndToken = t, ndSalt = s)
+        checking = true
+        formError = null
+        scope.launch {
+            val result = runCatching { Navidrome.ping(candidate) }
+            checking = false
+            result.onSuccess {
+                password = ""
+                app.settings.save(candidate)
+                app.library.refresh()
+            }.onFailure { e ->
+                formError = when (e) {
+                    is java.net.UnknownHostException -> "Can't find that server. Check the address."
+                    is java.io.IOException -> "Couldn't connect to the server. Check the address and your internet."
+                    else -> e.message ?: "Couldn't sign in."
+                }
+            }
+        }
+    }
