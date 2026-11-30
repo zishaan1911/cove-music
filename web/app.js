@@ -257,6 +257,8 @@ function buildOrder(first) {
 function loadCurrent(autoplay, startAt = 0) {
   const s = current();
   if (!s) return;
+  if (!Listen.crossing) Listen.stopTail(); // you skipped or picked a song: the old one stops now
+  Listen.crossing = false;
   audio.src = fileUrl(s.id);
   if (startAt) audio.addEventListener('loadedmetadata', () => { audio.currentTime = startAt; }, { once: true });
   if (autoplay) {
@@ -386,6 +388,8 @@ function updateNowPlaying() {
 audio.addEventListener('play', updatePlayButton);
 audio.addEventListener('pause', () => { updatePlayButton(); saveSession(); });
 audio.addEventListener('ended', () => next(true));
+// Paused for real (not just switching songs, which plays again at once): the fading song stops too.
+audio.addEventListener('pause', () => setTimeout(() => { if (audio.paused && Listen.tail.on) Listen.stopTail(); }, 0));
 audio.addEventListener('error', () => { if (current()) toast("Couldn't play this song, skipping"); setTimeout(() => next(true), 800); });
 let lastSave = 0;
 audio.addEventListener('timeupdate', () => {
@@ -502,6 +506,7 @@ function biquadDb(type, f0, gain, f, fs = 48000) {
 const eqType = i => i === 0 ? 'lowshelf' : i === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking';
 function eqResponse(gains, preamp, f) { return preamp + gains.reduce((t, g, i) => t + (g ? biquadDb(eqType(i), EQ_FREQS[i], g, f) : 0), 0); }
 
+const IOS_DEVICE = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const Listen = {
   prefs: (() => {
     const p = Object.assign({ fade: 0, eqPreset: 'Flat', eqGains: null, eqPreamp: 0, eqLimiter: true, eqOn: null, eqCustom: {}, boost: 0 }, store.get('playback', {}));
@@ -533,19 +538,33 @@ const Listen = {
       const lim = ctx.createDynamicsCompressor(); // a fast, hard limiter just under 0 dB: stops boosts from crackling
       lim.threshold.value = -1; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12;
       const boost = ctx.createGain(); // the volume booster, after the equalizer
-      const gain = ctx.createGain();
+      const fade = ctx.createGain(); // this song's fade, before the equalizer
+      const gain = ctx.createGain(); // sleep-timer fade, for everything
       gain.connect(ctx.destination);
-      this.graph = { ctx, src, pre, bands, boost, lim, gain, wired: '' };
+      this.graph = { ctx, src, fade, pre, bands, boost, lim, gain, wired: '' };
       audio.addEventListener('play', () => ctx.state === 'suspended' && ctx.resume());
+      if (this.tail.el) this.graphTail();
     } catch { this.graph = null; }
+  },
+  // The crossfade's second player goes through the same equalizer and booster, with its own fade.
+  graphTail() {
+    const g = this.graph;
+    if (!g || g.tailSrc || !this.tail.el) return;
+    try {
+      g.tailSrc = g.ctx.createMediaElementSource(this.tail.el);
+      g.tailFade = g.ctx.createGain();
+      g.tailSrc.connect(g.tailFade);
+      g.wired = ''; this.wire();
+    } catch { /* plays without the equalizer for those few seconds */ }
   },
   wire() {
     // Boosting always goes through the limiter: it's what keeps a louder song from crackling.
     const g = this.graph, on = this.eqOn(), up = this.boostOn(), lim = up || (on && this.prefs.eqLimiter), key = `${on}${up}${lim}`;
     if (g.wired === key) return;
-    [g.src, g.pre, ...g.bands, g.boost, g.lim].forEach(n => { try { n.disconnect(); } catch {} });
-    const chain = [g.src, ...(on ? [g.pre, ...g.bands] : []), ...(up ? [g.boost] : []), ...(lim ? [g.lim] : []), g.gain];
+    [g.src, g.fade, g.tailFade, g.pre, ...g.bands, g.boost, g.lim].forEach(n => { try { n?.disconnect(); } catch {} });
+    const chain = [g.src, g.fade, ...(on ? [g.pre, ...g.bands] : []), ...(up ? [g.boost] : []), ...(lim ? [g.lim] : []), g.gain];
     chain.reduce((a, b) => (a.connect(b), b));
+    g.tailFade?.connect(chain[2]); // the old song joins right after its own fade
     g.wired = key;
   },
   applyEq() {
@@ -560,24 +579,74 @@ const Listen = {
     this.wire();
     if (g.ctx.state === 'suspended' && !audio.paused) g.ctx.resume();
   },
+  // ---- Crossfade: near the end of a song a second player carries on with it, fading out, while the
+  // main player moves to the next song and fades it in, so the two overlap.
+  tail: { el: null, on: false, ready: '', end: 0, startedAt: 0 },
+  tailEl() {
+    if (!this.tail.el) { this.tail.el = new Audio(); this.tail.el.preload = 'auto'; this.graphTail(); }
+    return this.tail.el;
+  },
+  prepTail(id, at) { // load the end of this song a moment early so the overlap starts cleanly
+    const el = this.tailEl();
+    el.src = audio.currentSrc || audio.src;
+    el.addEventListener('loadedmetadata', () => { el.currentTime = at; }, { once: true });
+    el.load();
+    this.tail.ready = id;
+  },
+  crossfade() {
+    const s = current(); if (!s) return;
+    if (this.tail.ready !== s.id) this.prepTail(s.id, audio.currentTime);
+    const el = this.tail.el;
+    try { el.currentTime = audio.currentTime; } catch {}
+    Object.assign(this.tail, { on: true, end: audio.duration, startedAt: Date.now() });
+    el.play().catch(() => this.stopTail());
+    this.crossing = true; // tells loadCurrent not to stop the old song
+    next(true);
+  },
+  stopTail() {
+    if (this.tail.el && !this.tail.el.paused) this.tail.el.pause();
+    Object.assign(this.tail, { on: false, ready: '' });
+  },
   tick() {
-    let v = 1;
     const fade = this.prefs.fade, d = audio.duration, t = audio.currentTime;
+    const hasNext = S.pos + 1 < S.order.length || S.repeat === 1;
+    // iPhone can't change volume from code, so it only crossfades through the equalizer's gain stages.
+    const canCross = fade > 0 && hasNext && S.repeat !== 2 && !this.sleep.endOfSong && (!IOS_DEVICE || this.graph);
+    let vMain = 1;
     if (fade > 0 && isFinite(d) && d > fade * 3) {
       const fadeIn = this.autoStarted ? t / fade : 1;
-      const hasNext = S.pos + 1 < S.order.length || S.repeat > 0;
-      const fadeOut = hasNext ? (d - t) / fade : 1;
-      v = Math.max(0, Math.min(1, fadeIn, fadeOut));
+      const fadeOut = !canCross && (hasNext || S.repeat === 2) ? (d - t) / fade : 1; // the old way, when songs can't overlap
+      vMain = Math.max(0, Math.min(1, fadeIn, fadeOut));
       if (t > fade) this.autoStarted = false;
+      if (canCross && !audio.paused && !this.tail.on) {
+        const s = current();
+        if (d - t <= fade + 2 && s && this.tail.ready !== s.id) this.prepTail(s.id, Math.max(0, d - fade));
+        if (d - t <= fade) this.crossfade();
+      }
     }
+    let vTail = 0;
+    if (this.tail.on) {
+      const el = this.tail.el;
+      vTail = fade > 0 ? Math.max(0, Math.min(1, (this.tail.end - el.currentTime) / fade)) : 0;
+      if (el.ended || (el.paused && Date.now() - this.tail.startedAt > 1500)) this.stopTail();
+    }
+    let sleepV = 1;
     if (this.sleep.until) {
       const left = this.sleep.until - Date.now();
-      if (left <= 0) { audio.pause(); this.cancelSleep(); toast('Sleep timer: paused'); }
-      else if (left < 10000) v = Math.min(v, left / 10000);
+      if (left <= 0) { audio.pause(); this.stopTail(); this.cancelSleep(); toast('Sleep timer: paused'); }
+      else if (left < 10000) sleepV = left / 10000;
     }
-    // Volume can't be changed from code on iPhone; there the equalizer's gain stage does the fading if it's on.
-    if (this.graph) { this.graph.gain.gain.value = v; if (audio.volume !== this.base) audio.volume = this.base; }
-    else { const want = this.base * v; if (Math.abs(audio.volume - want) > 0.001) audio.volume = want; }
+    const g = this.graph, tailEl = this.tail.el;
+    if (g) {
+      g.fade.gain.value = vMain; g.gain.gain.value = sleepV;
+      if (g.tailFade) g.tailFade.gain.value = vTail;
+      if (audio.volume !== this.base) audio.volume = this.base;
+      if (tailEl && g.tailSrc && tailEl.volume !== this.base) tailEl.volume = this.base;
+      if (tailEl && !g.tailSrc) tailEl.volume = this.base * vTail * sleepV;
+    } else {
+      const want = this.base * vMain * sleepV; if (Math.abs(audio.volume - want) > 0.001) audio.volume = want;
+      if (tailEl) tailEl.volume = Math.max(0, Math.min(1, this.base * vTail * sleepV));
+    }
   },
   sleepIn(min) { this.sleep = { until: Date.now() + min * 60000, endOfSong: false }; this.sleepChanged(); toast(`Pausing in ${min} minutes`); },
   sleepEnd() { this.sleep = { until: 0, endOfSong: true }; this.sleepChanged(); toast('Pausing when this song ends'); },
@@ -694,9 +763,9 @@ function openPlaybackSettings() {
   const p = Listen.prefs;
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
   modal(`<h3>Playback</h3>
-    <div class="set-label">Fade between songs</div>
+    <div class="set-label">Crossfade</div>
     <div class="chips" id="fade-chips">${[[0, 'Off'], [3, '3 s'], [6, '6 s'], [10, '10 s']].map(([v, l]) => `<button class="pill${p.fade === v ? ' on' : ''}" data-fade="${v}">${l}</button>`).join('')}</div>
-    <p class="set-note">The song fades out as it ends and the next one fades in.${ios ? ' On iPhone, fades only work while the equalizer is on.' : ''}</p>
+    <p class="set-note">Songs overlap: the next one fades in while this one fades out.${ios ? ' On iPhone, fades only work while the equalizer is on.' : ''}</p>
     <div class="set-label">Equalizer</div>
     <div class="group"><a href="#" id="open-eq"><span class="gi">${IC.eq(22)}</span><span class="gl">Equalizer &amp; Volume Boost</span><span class="gc">${esc(Listen.soundName())}</span><span class="chev">${IC.chev(14)}</span></a></div>
     <div class="btns"><button class="btn primary" data-close>Done</button></div>`, m => {
