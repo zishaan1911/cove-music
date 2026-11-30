@@ -82,3 +82,75 @@ data class PlaybackSettings(
     val soundSummary: String get() = listOfNotNull(eqPreset.takeIf { eqActive }, "Boost +$boostDb dB".takeIf { boostActive })
         .joinToString(" · ").ifEmpty { "Off" }
 }
+
+/** Sleep timer: pause at [untilMs], or when the current song ends. */
+data class SleepTimer(val untilMs: Long = 0, val endOfSong: Boolean = false) {
+    val active: Boolean get() = untilMs > 0 || endOfSong
+}
+
+/** Playback settings and the sleep timer, shared by the screens and the background player (same process). */
+class PlaybackPrefs(context: Context) {
+    private val prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+
+    private val _settings = MutableStateFlow(load())
+    val settings: StateFlow<PlaybackSettings> = _settings.asStateFlow()
+
+    private val _sleep = MutableStateFlow(SleepTimer())
+    val sleep: StateFlow<SleepTimer> = _sleep.asStateFlow()
+
+    private fun load(): PlaybackSettings {
+        val gains = prefs.getString("eqGains", null)?.split(',')?.mapNotNull { it.toFloatOrNull() }?.let(::upgradeGains) ?: FLAT
+        val custom = runCatching {
+            val a = JSONArray(prefs.getString("eqCustom", "[]"))
+            (0 until a.length()).map { i ->
+                val o = a.getJSONObject(i)
+                val g = o.getJSONArray("g")
+                EqPreset(o.getString("name"), (0 until g.length()).map { g.getDouble(it).toFloat() }.let(::upgradeGains), o.optDouble("p", 0.0).toFloat())
+            }
+        }.getOrDefault(emptyList())
+        return PlaybackSettings(
+            fadeSeconds = prefs.getInt("fade", 0),
+            // older versions had no switch: the equalizer was on whenever a band was moved
+            eqOn = if (prefs.contains("eqOn")) prefs.getBoolean("eqOn", false) else gains.any { it != 0f },
+            eqPreset = prefs.getString("eqPreset", "Flat") ?: "Flat",
+            eqGains = gains,
+            eqPreamp = prefs.getFloat("eqPreamp", 0f),
+            eqLimiter = prefs.getBoolean("eqLimiter", true),
+            boostDb = prefs.getInt("boostDb", 0).coerceIn(0, BOOST_MAX_DB),
+            customPresets = custom,
+        )
+    }
+
+    fun setFade(seconds: Int) = save(_settings.value.copy(fadeSeconds = seconds))
+
+    fun setEqOn(on: Boolean) = save(_settings.value.copy(eqOn = on))
+
+    fun setPreset(p: EqPreset) = save(_settings.value.copy(eqPreset = p.name, eqGains = p.gains, eqPreamp = p.preamp, eqOn = true))
+
+    fun setBand(index: Int, db: Float) {
+        val g = _settings.value.eqGains.toMutableList().also { it[index] = db.coerceIn(-EQ_MAX_DB, EQ_MAX_DB) }
+        save(_settings.value.copy(eqPreset = "Custom", eqGains = g))
+    }
+
+    fun setPreamp(db: Float) = save(_settings.value.copy(eqPreset = "Custom", eqPreamp = db.coerceIn(-EQ_MAX_DB, EQ_MAX_DB)))
+
+    fun setLimiter(on: Boolean) = save(_settings.value.copy(eqLimiter = on))
+
+    fun setBoost(db: Int) = save(_settings.value.copy(boostDb = db.coerceIn(0, BOOST_MAX_DB)))
+
+    fun resetEq() = save(_settings.value.copy(eqPreset = "Flat", eqGains = FLAT, eqPreamp = 0f))
+
+    /** Saves the current bands and preamp under [name] (replacing a custom preset of that name). */
+    fun savePreset(name: String): Boolean {
+        val n = name.trim().take(30)
+        if (n.isEmpty() || n == "Custom" || EQ_PRESETS.any { it.name.equals(n, ignoreCase = true) }) return false
+        val s = _settings.value
+        val mine = s.customPresets.filterNot { it.name == n } + EqPreset(n, s.eqGains, s.eqPreamp)
+        save(s.copy(customPresets = mine, eqPreset = n, eqOn = true))
+        return true
+    }
+
+    fun deletePreset(name: String) {
+        val s = _settings.value
+        save(s.copy(customPresets = s.customPresets.filterNot { it.name == name }, eqPreset = if (s.eqPreset == name) "Custom" else s.eqPreset))
+    }
