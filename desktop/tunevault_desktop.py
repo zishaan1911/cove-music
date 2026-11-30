@@ -415,3 +415,90 @@ class Fetcher:
         self.settings.setdefault("fetchFailed", {})  # request id -> [attempts, last attempt time]
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._auto, daemon=True).start()
+
+    def _save(self):
+        try:
+            self.settings_file.write_text(json.dumps(self.settings), encoding="utf-8")
+        except OSError:
+            pass
+
+    def set_auto(self, on: bool):
+        self.settings["autoFetch"] = bool(on)
+        self._save()
+
+    def public(self) -> dict:
+        return {"available": self.demo or bool(find_sunnify()), "auto": self.settings["autoFetch"],
+                "items": list(self.items.values())}
+
+    def cancel(self, rid: str) -> bool:
+        """Stops a request: drops it from the queue, or stops its download and deletes what it fetched.
+        (Once its upload has started it's left to finish; the songs can be removed in Manage Songs.)"""
+        item = self.items.get(rid)
+        if not item or item["status"] in ("done", "error"):
+            self.items.pop(rid, None)
+            return False
+        if item["status"] == "uploading":
+            return False
+        self.cancelled.add(rid)
+        self.items.pop(rid, None)
+        if self.current == rid and self.proc and self.proc.poll() is None:
+            _kill_tree(self.proc)
+        return True
+
+    def drop_removed(self, open_ids: set[str]):
+        """Stops work on requests that were deleted (from this app, the web app or another device)."""
+        for rid, item in list(self.items.items()):
+            if rid not in open_ids and item["status"] not in ("done", "error"):
+                self.cancel(rid)
+
+    def add(self, rid: str, url: str, title: str = "") -> bool:
+        self.cancelled.discard(rid)
+        cur = self.items.get(rid)
+        if cur and cur["status"] not in ("done", "error"):
+            return False
+        self.items[rid] = {"id": rid, "status": "queued", "found": 0, "enriched": 0, "total": 0,
+                           "added": 0, "already": 0, "missing": 0, "error": ""}
+        self.q.put((self.items[rid], url, title))
+        return True
+
+    # -- the pipeline
+    def _worker(self):
+        while True:
+            item, url, title = self.q.get()
+            if item["id"] in self.cancelled:
+                self._cleanup(item["id"])
+                continue
+            if not self.demo:  # skip requests deleted while they waited in the queue
+                try:
+                    open_ids = {r["id"] for r in owner_requests("GET").get("requests", []) if not r.get("done")}
+                    if item["id"] not in open_ids:
+                        self.cancel(item["id"])
+                        self._cleanup(item["id"])
+                        continue
+                except Exception:
+                    pass
+            wait = self.paused_until - time.time()
+            if wait > 0:
+                item.update(status="waiting", error=self._pause_note())
+                time.sleep(wait)
+            item.update(status="queued", error="")
+            self.current = item["id"]
+            try:
+                self._run(item, url, title)
+                if item.pop("blocked", False):
+                    raise YouTubeBlocked()
+            except Cancelled:
+                self._cleanup(item["id"])
+            except YouTubeBlocked:
+                self.paused_until = time.time() + BLOCK_PAUSE
+                item.update(status="waiting", error=self._pause_note())
+                self.q.put((item, url, title))  # try again after the pause; not counted as a failure
+            except FetchProblem as ex:
+                self._fail(item, str(ex))
+            except Exception as ex:
+                if item["id"] in self.cancelled:
+                    self._cleanup(item["id"])
+                else:
+                    self._fail(item, f"Something went wrong ({type(ex).__name__}). Try again.")
+            finally:
+                self.current = ""
