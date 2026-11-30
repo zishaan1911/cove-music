@@ -104,3 +104,173 @@ fun SettingsScreen() {
             }
         }
     }
+
+    fun saveGitHub() {
+        val parsed = GitHub.parseRepo(repo)
+        if (parsed == null) { formError = "Enter the repository as owner/repo."; return }
+        formError = null
+        app.settings.save(cfg.copy(kind = SourceKind.GITHUB, owner = parsed.first, repo = parsed.second, branch = branch, folder = folder, token = token))
+        app.library.refresh()
+    }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).imePadding().padding(bottom = LocalBottomInset.current)) {
+        Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Text("Settings", style = MaterialTheme.typography.titleLarge)
+        }
+
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AccountSection()
+            PlaybackSection()
+            Text("Music source", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                val options = listOf(SourceKind.DRIVE to "Drive", SourceKind.NAVIDROME to "Server", SourceKind.GITHUB to "GitHub")
+                options.forEachIndexed { i, (k, label) ->
+                    SegmentedButton(
+                        selected = kind == k,
+                        onClick = { kind = k; formError = null },
+                        shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                    ) { Text(label) }
+                }
+            }
+
+            val secretField: @Composable (String, String, String, (String) -> Unit) -> Unit = { label, help, value, onChange ->
+                OutlinedTextField(
+                    value = value, onValueChange = onChange,
+                    label = { Text(label) },
+                    supportingText = { Text(help) },
+                    singleLine = true,
+                    visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showSecret = !showSecret }) {
+                            Icon(if (showSecret) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (showSecret) "Hide" else "Show")
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (kind == SourceKind.DRIVE) {
+                Text(
+                    if (Drive.available) "Songs come from the TuneVault folder in your music Google account. " +
+                        "Nothing to sign in to: the app has its own read-only access."
+                    else "This copy of Cove was built without a Google Drive key.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (kind == SourceKind.NAVIDROME) {
+                OutlinedTextField(
+                    value = server, onValueChange = { server = it; formError = null },
+                    label = { Text("Server address") },
+                    placeholder = { Text("https://music.example.com") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = username, onValueChange = { username = it; formError = null },
+                    label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                secretField(
+                    "Password",
+                    if (cfg.kind == SourceKind.NAVIDROME && cfg.isConfigured) "Leave blank to keep your current sign-in."
+                    else "Only a scrambled token is saved on the phone, never the password itself.",
+                    password,
+                ) { password = it; formError = null }
+            } else {
+                OutlinedTextField(
+                    value = repo, onValueChange = { repo = it; formError = null },
+                    label = { Text("GitHub repository") },
+                    placeholder = { Text("yourname/my-music") },
+                    supportingText = { Text("owner/repo, or paste the repo's URL") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = branch, onValueChange = { branch = it },
+                    label = { Text("Branch") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = folder, onValueChange = { folder = it },
+                    label = { Text("Folder (optional)") },
+                    placeholder = { Text("music") },
+                    supportingText = { Text("Only look inside this folder. Leave blank to scan the whole repo.") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                secretField(
+                    "Access token (private repos only)",
+                    "Stored only on this phone. Use a fine-grained token with read-only Contents access.",
+                    token,
+                ) { token = it }
+            }
+
+            formError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    enabled = !checking && sync !is SyncState.Loading && (kind != SourceKind.DRIVE || Drive.available),
+                    onClick = {
+                        when (kind) {
+                            SourceKind.DRIVE -> {
+                                formError = null
+                                app.settings.save(cfg.copy(kind = SourceKind.DRIVE))
+                                app.library.refresh()
+                            }
+                            SourceKind.NAVIDROME -> saveNavidrome()
+                            SourceKind.GITHUB -> saveGitHub()
+                        }
+                    },
+                ) { Text(if (kind == SourceKind.NAVIDROME) "Sign in & sync" else "Save & sync") }
+                Spacer(Modifier.padding(start = 16.dp))
+                when {
+                    checking || sync is SyncState.Loading -> CircularProgressIndicator(Modifier.padding(4.dp), strokeWidth = 2.dp)
+                    sync is SyncState.Done && kind == cfg.kind -> {
+                        val s = sync as SyncState.Done
+                        Text(
+                            "Found ${s.count} songs" + (s.warning?.let { "\n$it" } ?: ""),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    sync is SyncState.Error && kind == cfg.kind -> Text(
+                        (sync as SyncState.Error).message,
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            val user by app.library.user.collectAsStateWithLifecycle()
+            Text("Your taste", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (user.favArtists.isEmpty() && user.favGenres.isEmpty() && user.favLanguages.isEmpty())
+                        "Pick the languages, genres and artists you like to improve your mixes."
+                    else buildString {
+                        append(if (user.favLanguages.isEmpty()) "All languages" else user.favLanguages.joinToString(", "))
+                        append(" · ${user.favGenres.size} genres · ${user.favArtists.size} artists")
+                    },
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.OutlinedButton(onClick = { nav.navigate(Routes.ONBOARDING) }) { Text("Change") }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text("Lyrics", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Look up lyrics online", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "When a song has no lyrics in its files, ask LRCLIB (a free lyrics service). " +
+                            "This sends the song's title and artist to lrclib.net.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = user.onlineLyrics,
+                    onCheckedChange = { LyricsRepository.clearMisses(); app.library.setOnlineLyrics(it) },
+                )
+            }
