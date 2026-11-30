@@ -175,3 +175,73 @@ fun Artwork(
         }
     }
 }
+
+@Composable
+fun LikedTile(modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(6.dp)) {
+    Box(
+        modifier.clip(shape).background(
+            Brush.linearGradient(listOf(Color(0xFF1ED45E), Color(0xFF0E7A6B)))
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Filled.Favorite, null, tint = Color.White, modifier = Modifier.fillMaxSize(0.42f))
+    }
+}
+
+@Composable
+fun SectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text, style = MaterialTheme.typography.titleLarge,
+        modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 12.dp),
+    )
+}
+
+/** Section title with a chevron, tappable when there's more to see. */
+@Composable
+fun SectionHeader(text: String, onMore: (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 12.dp)
+            .let { if (onMore != null) it.clickable(onClick = onMore) else it }
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, style = MaterialTheme.typography.titleLarge)
+        if (onMore != null) {
+            Icon(
+                Icons.Filled.ChevronRight, "See all", tint = Tv.secondary,
+                modifier = Modifier.padding(start = 2.dp).size(24.dp),
+            )
+        }
+    }
+}
+
+/** Large screen title, with an optional small caps line above and an action on the right. */
+@Composable
+fun LargeTitle(title: String, eyebrow: String? = null, action: (@Composable () -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 12.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Column(Modifier.weight(1f)) {
+            if (eyebrow != null) Text(eyebrow.uppercase(), style = MaterialTheme.typography.labelSmall, color = Tv.secondary)
+            Text(title, style = MaterialTheme.typography.displaySmall)
+        }
+        action?.invoke()
+    }
+}
+
+/** Frosted capsule for floating chrome (mini player, tab bar). */
+@Composable
+fun GlassCapsule(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Surface(
+        modifier = modifier.shadow(18.dp, RoundedCornerShape(32.dp), ambientColor = Color.Black, spotColor = Color.Black),
+        shape = RoundedCornerShape(32.dp),
+        color = Tv.glass,
+        contentColor = Tv.label,
+        border = BorderStroke(0.5.dp, Tv.glassEdge),
+        content = content,
+    )
+}
+
+/** Room left at the bottom of scrolling screens so content can scroll out from under the floating chrome. */
+val LocalBottomInset = staticCompositionLocalOf { 120.dp }
