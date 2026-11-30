@@ -231,3 +231,75 @@ fun EqualizerScreen() {
         )
     }
 }
+
+/** Ten vertical band sliders drawn over the curve they make. Drag anywhere in a band's column to set it. */
+@Composable
+private fun EqGraph(gains: List<Float>, modifier: Modifier = Modifier, onChange: (Int, Float) -> Unit) {
+    val n = gains.size
+    val accent = Tv.accent
+    val track = Tv.tertiary
+    val thumb = Tv.label
+    val zero = Tv.separator
+    val latest by rememberUpdatedState(onChange)
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tv.bg).padding(vertical = 10.dp, horizontal = 2.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            gains.forEach { Text(dbText(it), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = Tv.secondary, textAlign = TextAlign.Center) }
+        }
+        Canvas(
+            Modifier.fillMaxWidth().height(180.dp).pointerInput(n) {
+                val pad = 12.dp.toPx()
+                fun dbAt(y: Float) = (((0.5f - ((y - pad) / (size.height - 2 * pad)).coerceIn(0f, 1f)) * 2 * EQ_MAX_DB) * 2).roundToInt() / 2f
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val i = (down.position.x / size.width * n).toInt().coerceIn(0, n - 1)
+                    down.consume()
+                    latest(i, dbAt(down.position.y))
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) break
+                        c.consume()
+                        latest(i, dbAt(c.position.y))
+                    }
+                }
+            },
+        ) {
+            val pad = 12.dp.toPx()
+            val h = size.height - 2 * pad
+            val col = size.width / n
+            fun y(db: Float) = pad + (0.5f - db.coerceIn(-EQ_MAX_DB, EQ_MAX_DB) / (2 * EQ_MAX_DB)) * h
+            val mid = y(0f)
+            drawLine(zero, Offset(0f, mid), Offset(size.width, mid), strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
+            // smooth curve through the band values (Catmull-Rom), carried flat to both edges
+            val pts = listOf(Offset(0f, y(gains.first()))) + gains.mapIndexed { i, g -> Offset(col * (i + 0.5f), y(g)) } +
+                listOf(Offset(size.width, y(gains.last())))
+            val curve = Path().apply {
+                moveTo(pts[0].x, pts[0].y)
+                for (i in 0 until pts.size - 1) {
+                    val p0 = pts[maxOf(i - 1, 0)]; val p1 = pts[i]; val p2 = pts[i + 1]; val p3 = pts[minOf(i + 2, pts.size - 1)]
+                    cubicTo(p1.x + (p2.x - p0.x) / 6, p1.y + (p2.y - p0.y) / 6, p2.x - (p3.x - p1.x) / 6, p2.y - (p3.y - p1.y) / 6, p2.x, p2.y)
+                }
+            }
+            val area = Path().apply { addPath(curve); lineTo(size.width, mid); lineTo(0f, mid); close() }
+            drawPath(area, accent.copy(alpha = 0.15f))
+            for (i in 0 until n) {
+                val x = col * (i + 0.5f)
+                drawLine(track, Offset(x, pad), Offset(x, size.height - pad), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+            }
+            drawPath(curve, accent, style = Stroke(width = 2.5.dp.toPx(), join = StrokeJoin.Round))
+            for (i in 0 until n) {
+                val c = Offset(col * (i + 0.5f), y(gains[i]))
+                drawCircle(Color.Black.copy(alpha = 0.3f), radius = 10.dp.toPx(), center = c + Offset(0f, 1.dp.toPx()))
+                drawCircle(thumb, radius = 9.dp.toPx(), center = c)
+            }
+        }
+        Row(Modifier.fillMaxWidth()) {
+            EQ_BAND_LABELS.forEach { Text(it, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = Tv.secondary, textAlign = TextAlign.Center) }
+        }
+    }
+}
+
+// ---------------- Listening stats ----------------
+
+private enum class Period(val label: String) { MONTH("This Month"), YEAR("This Year"), ALL("All Time") }
