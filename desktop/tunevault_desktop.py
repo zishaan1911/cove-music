@@ -329,3 +329,89 @@ class Jobs:
 
 SPOTIFY_URL = __import__("re").compile(r"^https://(open\.spotify\.com/(intl-[a-z-]+/)?(track|album|playlist|artist)/[A-Za-z0-9]{10,40}|spotify\.link/[A-Za-z0-9]{4,40})")
 
+
+class FetchProblem(Exception):
+    """A message that's safe to show as is."""
+
+
+class Cancelled(Exception):
+    """The request was removed or stopped while it was being worked on."""
+
+
+class YouTubeBlocked(Exception):
+    """YouTube asked to confirm we're not a bot; wait a few hours before downloading again."""
+
+
+def _kill_tree(p: subprocess.Popen):
+    """Sunnify is a bundled exe that starts a second copy of itself; stop both."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=15)
+        else:
+            p.kill()
+    except Exception:
+        try:
+            p.kill()
+        except Exception:
+            pass
+
+
+SUNNIFY_LOG = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Sunnify" / "logs" / "sunnify.log"
+BLOCK_PAUSE = 3 * 3600
+YT_COOKIES = HOME / "youtube-cookies.txt"
+
+
+def find_sunnify() -> str | None:
+    for p in (os.environ.get("SUNNIFY"), str(HOME / "bin" / "sunnify.exe"), shutil.which("sunnify"),
+              str(Path.home() / "Downloads" / "Sunnify-Windows-CLI.exe")):
+        if p and Path(p).is_file():
+            return p
+    return None
+
+
+def _sunnify_temp_dirs() -> set:
+    tmp = Path(tempfile.gettempdir())
+    try:
+        return {d for d in tmp.glob("_MEI*") if d.is_dir()}
+    except OSError:
+        return set()
+
+
+def owner_requests(method: str, body: dict | None = None) -> dict:
+    """Calls the Cove server's requests list with the owner key from ~/.tunevault."""
+    import urllib.request
+    key_file = HOME / "requests_admin_key.txt"
+    if not key_file.exists():
+        raise FetchProblem("This computer doesn't have the requests key.")
+    req = urllib.request.Request(SYNC_SERVER + "/api/requests", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"x-tv-admin": key_file.read_text(encoding="utf-8").strip(), "content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read() or b"{}")
+
+
+class Fetcher:
+    """Song request -> sunnify download -> genre, lyrics, covers -> upload -> request marked as added.
+    One request at a time. Status for the window holds counts only, never song names."""
+
+    AUTO_EVERY = 10 * 60
+
+    def __init__(self, jobs: Jobs, demo: bool):
+        self.jobs, self.demo = jobs, demo
+        self.items: dict[str, dict] = {}
+        self.paused_until = 0.0
+        self.cancelled: set[str] = set()
+        self.proc: subprocess.Popen | None = None  # the running Sunnify download, so it can be stopped
+        self.current = ""
+        self.q: queue.Queue = queue.Queue()
+        self.dir = HOME / "fetch"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.settings_file = HOME / ("demo" if demo else "") / "desktop_settings.json"  # demo never touches real settings
+        try:
+            self.settings = json.loads(self.settings_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.settings = {}
+        self.settings.setdefault("autoFetch", False)
+        self.settings.setdefault("fetchFailed", {})  # request id -> [attempts, last attempt time]
+        threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._auto, daemon=True).start()
