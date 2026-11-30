@@ -1672,3 +1672,98 @@ async function sendFiles(files) {
   if (!location.hash.startsWith('#/upload')) go('upload');
   const zips = files.filter(f => /\.zip$/i.test(f.name));
   const loose = files.filter(f => !/\.zip$/i.test(f.name));
+  for (const f of zips) {
+    const job = { name: f.name, status: 'sending', sent: 0 }; S.jobs.push(job); renderJobs();
+    try { await sendFile(f, {}, job); S.jobs.splice(S.jobs.indexOf(job), 1); } catch (e) { job.status = 'error'; job.error = e.message; }
+    renderJobs(); pollJobs();
+  }
+  if (loose.length) {
+    const batch = 'b' + Date.now();
+    const job = { name: `${loose.length} songs`, status: 'sending', sent: 0 }; S.jobs.push(job); renderJobs();
+    try {
+      for (let i = 0; i < loose.length; i++) { await sendFile(loose[i], { batch }); job.sent = (i + 1) / loose.length; renderJobs(); }
+      await api('api/upload/commit?' + new URLSearchParams({ batch, label: job.name }), { method: 'POST' });
+      S.jobs.splice(S.jobs.indexOf(job), 1);
+    } catch (e) { job.status = 'error'; job.error = e.message; }
+    renderJobs(); pollJobs();
+  }
+}
+
+async function pollJobs() {
+  clearTimeout(pollJobs.t);
+  try {
+    const server = await (await api('api/jobs')).json();
+    const local = S.jobs.filter(j => j.status === 'sending' || (j.status === 'error' && !j.id));
+    const wasBusy = S.jobs.some(j => j.id && !['done', 'error'].includes(j.status));
+    S.jobs = [...server, ...local];
+    renderJobs();
+    const busy = server.some(j => !['done', 'error'].includes(j.status));
+    if (wasBusy && !busy) { await loadLibrary(); renderSidebar(); if (!location.hash.startsWith('#/upload')) render(); toast('Library updated'); }
+    if (busy || local.length) pollJobs.t = setTimeout(pollJobs, 1000);
+  } catch { pollJobs.t = setTimeout(pollJobs, 3000); }
+}
+
+// Drop anywhere in the window (desktop app)
+let dragDepth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+addEventListener('dragenter', e => { if (S.config.canUpload && hasFiles(e)) { dragDepth++; $('#drop-overlay').hidden = false; } });
+addEventListener('dragleave', e => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; $('#drop-overlay').hidden = true; } });
+addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; $('#drop-overlay').hidden = true;
+  if (S.config.canUpload) sendFiles([...e.dataTransfer.files]);
+});
+
+// ---------------------------------------------------------------- onboarding
+function showOnboarding(again = false) {
+  const count = (list, key) => Object.entries(list.reduce((m, s) => (s[key] && (m[s[key]] = (m[s[key]] || 0) + 1), m), {})).sort((a, b) => b[1] - a[1]);
+  const languages = count(S.songs, 'lang');
+  const pickedL = new Set(again ? S.user.favLanguages : []);
+  const pickedG = new Set(again ? S.user.favGenres : []), pickedA = new Set(again ? S.user.favArtists : []);
+  const inLang = () => S.songs.filter(s => !pickedL.size || pickedL.has(s.lang));
+  const steps = [...(languages.length > 1 ? ['lang'] : []), ...(S.songs.some(s => s.genre) ? ['genre'] : []), 'artist'];
+  let si = 0;
+  const el = document.createElement('div'); el.className = 'onboard'; document.body.append(el);
+  const bar = document.createElement('div'); bar.className = 'onboard-bar'; document.body.append(bar);
+  const finish = () => {
+    Object.assign(S.user, { onboarded: true, favLanguages: [...pickedL], favGenres: [...pickedG], favArtists: [...pickedA], tasteAt: Date.now() }); saveUser();
+    S.mixes = recommend(); el.remove(); bar.remove(); render();
+    setTimeout(() => Install.show(), 1500);
+  };
+  const draw = () => {
+    const step = steps[si], head = `<div style="color:var(--muted);font-weight:700">Step ${si + 1} of ${steps.length}</div>`;
+    const back = si > 0 ? '<button class="btn ghost" data-back>Back</button>' : '';
+    if (step === 'lang') {
+      el.innerHTML = `${head}<h1>Which languages do you listen to?</h1><p>Your mixes and suggestions will stick to these. Pick none to hear everything.</p>
+        <div class="genre-grid">${languages.map(([l, n]) => `<button class="${pickedL.has(l) ? 'on' : ''}" data-l="${esc(l)}">${esc(l)} · ${n}</button>`).join('')}</div>`;
+      bar.innerHTML = `<span>${back}<button class="btn ghost" data-skip>Skip</button></span><button class="btn primary" data-next>Next${pickedL.size ? ` (${pickedL.size})` : ''}</button>`;
+    } else if (step === 'genre') {
+      const genres = count(inLang(), 'genre').map(([g]) => g);
+      el.innerHTML = `${head}<h1>What do you like to listen to?</h1><p>Pick a few genres. Cove uses them to build your first mixes.</p>
+        <div class="genre-grid">${genres.map(g => `<button class="${pickedG.has(g) ? 'on' : ''}" data-g="${esc(g)}">${esc(g)}</button>`).join('')}</div>`;
+      bar.innerHTML = `<span>${back}<button class="btn ghost" data-skip>Skip</button></span><button class="btn primary" data-next>Next${pickedG.size ? ` (${pickedG.size})` : ''}</button>`;
+    } else {
+      const order = S.artists.filter(a => !pickedL.size || a.songs.some(s => pickedL.has(s.lang)))
+        .sort((a, b) => b.songs.filter(s => pickedG.has(s.genre)).length - a.songs.filter(s => pickedG.has(s.genre)).length || b.songs.length - a.songs.length);
+      el.innerHTML = `${head}<h1>Choose artists you like</h1><p>Pick 3 or more.</p>
+        <div class="artist-grid">${order.map(a => `<button class="${pickedA.has(a.name) ? 'on' : ''}" data-a="${esc(a.name)}"><div class="art">${art(a.art, a.name)}</div><div class="nm">${esc(a.name)}</div></button>`).join('')}</div>`;
+      const n = pickedA.size;
+      bar.innerHTML = `<span>${back}<button class="btn ghost" data-skip>Skip</button></span><button class="btn primary" data-done ${n && n < 3 ? 'disabled' : ''}>${!n ? 'Done' : n < 3 ? `Pick ${3 - n} more` : `Done (${n})`}</button>`;
+    }
+  };
+  el.onclick = e => {
+    const l = e.target.closest('[data-l]'), g = e.target.closest('[data-g]'), a = e.target.closest('[data-a]');
+    if (l) { pickedL.has(l.dataset.l) ? pickedL.delete(l.dataset.l) : pickedL.add(l.dataset.l); }
+    else if (g) { pickedG.has(g.dataset.g) ? pickedG.delete(g.dataset.g) : pickedG.add(g.dataset.g); }
+    else if (a) { pickedA.has(a.dataset.a) ? pickedA.delete(a.dataset.a) : pickedA.add(a.dataset.a); }
+    else return;
+    const y = el.scrollTop; draw(); el.scrollTop = y;
+  };
+  bar.onclick = e => {
+    if (e.target.closest('[data-skip]') || e.target.closest('[data-done]')) finish();
+    else if (e.target.closest('[data-next]')) { si++; draw(); el.scrollTop = 0; }
+    else if (e.target.closest('[data-back]')) { si--; draw(); el.scrollTop = 0; }
+  };
+  draw();
+}
