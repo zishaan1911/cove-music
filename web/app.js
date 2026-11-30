@@ -680,3 +680,92 @@ function openEqualizer() {
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const names = [...Object.keys(EQ_PRESETS), ...Object.keys(p.eqCustom)];
   const isMine = n => n in p.eqCustom;
+  const db = v => `${v > 0 ? '+' : ''}${v}`;
+  modal(`<div class="eqd">
+    <h3 style="margin:0">Volume Boost</h3>
+    <div class="eq-row boost-row"><span>Boost</span><input type="range" id="eq-boost" min="0" max="12" step="1" value="${p.boost}" aria-label="Volume boost"><b id="eq-boost-v">${p.boost ? `+${p.boost} dB` : 'Off'}</b></div>
+    <p class="set-note">Makes quiet songs louder than your device allows, up to about 4×. Peaks are limited so it doesn't crackle; very high boost can flatten the sound. Mind your ears and speakers.</p>
+    <div class="eq-head" style="margin-top:18px"><h3>Equalizer</h3><label class="switch"><input type="checkbox" id="eq-on"${p.eqOn ? ' checked' : ''} aria-label="Equalizer on"><i></i></label></div>
+    <div class="eq-body${p.eqOn ? '' : ' off'}">
+      <div class="eq-presets" id="eq-chips">${[...names, ...(names.includes(p.eqPreset) ? [] : [p.eqPreset])].map(n =>
+        `<button class="pill${p.eqPreset === n ? ' on' : ''}${isMine(n) ? ' mine' : ''}" data-eq="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+      <div class="eq-graph">
+        <svg viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
+          <line x1="0" y1="100" x2="1000" y2="100" class="eq-zero"/><path id="eq-fill" class="eq-area"/><path id="eq-curve" class="eq-line"/>
+        </svg>
+        <div class="eq-bands">${EQ_LABELS.map((l, i) => `<label><b data-v="${i}">${db(p.eqGains[i])}</b>
+          <input type="range" min="-12" max="12" step="0.5" value="${p.eqGains[i]}" data-band="${i}" aria-label="${l} Hz">
+          <span>${l}</span></label>`).join('')}</div>
+      </div>
+      <div class="eq-row"><span>Preamp</span><input type="range" id="eq-pre" min="-12" max="12" step="0.5" value="${p.eqPreamp}" aria-label="Preamp"><b id="eq-pre-v">${db(p.eqPreamp)} dB</b></div>
+      <label class="eq-row eq-tog"><span><b>Prevent distortion</b><br>Limits peaks so big boosts don't crackle.</span>
+        <span class="switch"><input type="checkbox" id="eq-lim"${p.eqLimiter ? ' checked' : ''}><i></i></span></label>
+      <p class="set-note">Drag a band up to boost it or down to cut it; double-click to reset it. Boosting a lot? Lower the preamp to keep songs clean.${ios ? ' On iPhone, the equalizer may stop working when the screen locks; turn it off if music goes quiet.' : ''}</p>
+    </div>
+    <div class="btns">${isMine(p.eqPreset) ? '<button class="btn ghost danger" id="eq-del">Delete</button>' : ''}<button class="btn ghost" id="eq-reset">Reset</button><button class="btn ghost" id="eq-save">Save preset…</button><button class="btn primary" data-close>Done</button></div>
+  </div>`, m => {
+    const redraw = () => { m.hidden = true; openEqualizer(); };
+    const commit = () => { Listen.save(); Listen.applyEq(); };
+    const curve = () => {
+      const pts = [];
+      for (let x = 0; x <= 1000; x += 8) {
+        const f = 32 * 2 ** ((x / 1000) * 10 - 0.5); // lines up with the band columns
+        const y = 100 - Math.max(-12.5, Math.min(12.5, eqResponse(p.eqGains, 0, f))) * (100 / 12);
+        pts.push(`${x},${y.toFixed(1)}`);
+      }
+      $('#eq-curve', m).setAttribute('d', 'M' + pts.join('L'));
+      $('#eq-fill', m).setAttribute('d', 'M0,100L' + pts.join('L') + 'L1000,100Z');
+    };
+    const changed = () => { // moving anything turns a preset into "Custom" (until it's saved)
+      const mine = p.eqCustom[p.eqPreset], base = EQ_PRESETS[p.eqPreset];
+      const same = mine ? mine.g.every((g, i) => g === p.eqGains[i]) && (mine.p || 0) === p.eqPreamp
+        : base ? base.every((g, i) => g === p.eqGains[i]) && p.eqPreamp === 0 : false;
+      if (!same && p.eqPreset !== 'Custom') { p.eqPreset = 'Custom'; $$('#eq-chips .pill', m).forEach(c => c.classList.remove('on')); }
+      curve(); commit();
+    };
+    curve();
+    $('#eq-on', m).onchange = e => { p.eqOn = e.target.checked; $('.eq-body', m).classList.toggle('off', !p.eqOn); commit(); };
+    $('#eq-lim', m).onchange = e => { p.eqLimiter = e.target.checked; commit(); };
+    const boost = $('#eq-boost', m); fillRange(boost);
+    boost.oninput = () => { p.boost = +boost.value; fillRange(boost); $('#eq-boost-v', m).textContent = p.boost ? `+${p.boost} dB` : 'Off'; commit(); };
+    $('#eq-chips', m).onclick = e => {
+      const b = e.target.closest('[data-eq]'); if (!b) return;
+      const n = b.dataset.eq, preset = EQ_PRESETS[n] ? { g: EQ_PRESETS[n], p: 0 } : p.eqCustom[n];
+      if (!preset) return;
+      Object.assign(p, { eqPreset: n, eqGains: preset.g.slice(), eqPreamp: preset.p || 0, eqOn: true }); commit(); redraw();
+    };
+    $$('[data-band]', m).forEach(r => {
+      const i = +r.dataset.band;
+      const setTo = v => { p.eqGains[i] = v; r.value = v; $(`[data-v="${i}"]`, m).textContent = db(v); changed(); };
+      r.oninput = () => setTo(+r.value);
+      r.ondblclick = () => setTo(0);
+    });
+    const pre = $('#eq-pre', m); fillRange(pre);
+    pre.oninput = () => { p.eqPreamp = +pre.value; fillRange(pre); $('#eq-pre-v', m).textContent = `${db(p.eqPreamp)} dB`; changed(); };
+    pre.ondblclick = () => { pre.value = 0; pre.oninput(); };
+    $('#eq-reset', m).onclick = () => { Object.assign(p, { eqPreset: 'Flat', eqGains: EQ_PRESETS.Flat.slice(), eqPreamp: 0 }); commit(); redraw(); };
+    $('#eq-save', m).onclick = () => askName('Save preset', isMine(p.eqPreset) ? p.eqPreset : '', 'Save', name => {
+      name = (name || '').trim().slice(0, 30);
+      if (!name || EQ_PRESETS[name] || name === 'Custom') { toast(name ? 'Pick a name that isn’t a built-in preset' : 'Give the preset a name'); return openEqualizer(); }
+      p.eqCustom[name] = { g: p.eqGains.slice(), p: p.eqPreamp }; p.eqPreset = name; p.eqOn = true; commit(); toast(`Saved “${name}”`); openEqualizer();
+    });
+    $('#eq-del', m)?.addEventListener('click', () => { delete p.eqCustom[p.eqPreset]; p.eqPreset = 'Custom'; commit(); redraw(); });
+  });
+}
+
+function statsPage(periodArg = '') {
+  const period = ['month', 'year', 'all'].includes(periodArg) ? periodArg : 'month';
+  const now = new Date();
+  const from = period === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1) : period === 'year' ? new Date(now.getFullYear(), 0, 1) : new Date(0);
+  const ev = S.user.history.filter(e => e.at >= from / 1000).map(e => [S.byId.get(e.id), e.at]).filter(([s]) => s);
+  const count = f => { const m = new Map(); for (const x of ev) { const k = f(x); if (k) m.set(k, (m.get(k) || 0) + 1); } return [...m].sort((a, b) => b[1] - a[1]); };
+  const tabs = `<div class="chips">${[['month', 'This Month'], ['year', 'This Year'], ['all', 'All Time']].map(([k, l]) => `<a class="pill${k === period ? ' on' : ''}" href="#/stats/${k}" style="display:inline-flex;align-items:center">${l}</a>`).join('')}</div>`;
+  const head = `<div class="page"><a class="back" href="#/library">${IC.back(20)}Library</a><h1>Listening Stats</h1>${tabs}`;
+  if (!ev.length) return head + `<div class="empty" style="padding-left:0">Nothing played ${period === 'all' ? 'yet' : period === 'month' ? 'this month' : 'this year'}. Stats build up as you listen.</div></div>`;
+  const songs = count(([s]) => s.id), artists = count(([s]) => s.artist), genres = count(([s]) => s.genre);
+  const minutes = Math.round(ev.reduce((t, [s]) => t + (s.duration || 210), 0) / 60);
+  const slots = [0, 0, 0, 0];
+  ev.forEach(([, at]) => { const h = new Date(at * 1000).getHours(); slots[h >= 5 && h < 12 ? 0 : h >= 12 && h < 17 ? 1 : h >= 17 && h < 22 ? 2 : 3]++; });
+  const title = period === 'month' ? now.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : period === 'year' ? `Your ${now.getFullYear()} so far` : 'All time';
+  const bars = (rows, ranked = true) => { const max = Math.max(1, ...rows.map(r => r[1])); return `<div class="group bars">${rows.map(([l, n], i) =>
+    `<div class="bar-row">${ranked ? `<span class="rk">${i + 1}</span>` : ''}<div class="bl"><div>${esc(l)}</div><i><b style="width:${n / max * 100}%"></b></i></div><span class="gc">${n}</span></div>`).join('')}</div>`; };
