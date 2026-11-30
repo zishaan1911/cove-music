@@ -116,14 +116,16 @@ async function loadLibrary() {
   derive();
 }
 
-// Collaborations: "A, B", "A feat. B", "A x B" and "A / B" are always several artists. "A & B" and "A and B"
+// Collaborations: "A, B", "A/B", "A feat. B" and "A x B" are always several artists. "A & B" and "A and B"
 // only when every part is also an artist on their own somewhere in the library, so duos ("Simon & Garfunkel",
 // "Vishal & Shekhar") stay one artist. "(feat. C)" in a title adds C too.
-const ARTIST_SPLIT = /\s*(?:,|;|\s\/\s|\s+(?:feat\.?|ft\.?|featuring|x|vs\.?)\s+)\s*/i;
+const ARTIST_SPLIT = /\s*(?:,|;|\s+(?:feat\.?|ft\.?|featuring|x|vs\.?)\s+)\s*/i;
 const ARTIST_AND = /\s+(?:&|and)\s+/i;
+const ARTIST_SLASH = /\s*\/\s*/; // "A/B", but not names like "AC/DC" where every part is tiny
+const slashParts = p => { const w = p.split(ARTIST_SLASH).map(x => x.trim()).filter(Boolean); return w.length > 1 && w.some(x => x.length > 2) ? w : [p]; };
 const TITLE_FEAT = /[([]\s*(?:feat\.?|ft\.?|featuring|with)\s+([^)\]]+)[)\]]/i;
 function splitArtists(songs) {
-  const strong = s => (s.artist || '').split(ARTIST_SPLIT).map(x => x.trim()).filter(Boolean);
+  const strong = s => (s.artist || '').split(ARTIST_SPLIT).map(x => x.trim()).filter(Boolean).flatMap(slashParts);
   const solo = new Set();
   for (const s of songs) for (const p of strong(s)) if (!ARTIST_AND.test(p)) solo.add(p.toLowerCase());
   const names = new Map(); // one spelling per artist, whatever the case
@@ -131,7 +133,7 @@ function splitArtists(songs) {
   for (const s of songs) {
     const parts = strong(s);
     const feat = TITLE_FEAT.exec(s.title || '');
-    if (feat) parts.push(...feat[1].split(ARTIST_SPLIT).map(x => x.trim()).filter(Boolean));
+    if (feat) parts.push(...feat[1].split(ARTIST_SPLIT).map(x => x.trim()).filter(Boolean).flatMap(slashParts));
     const out = [];
     for (const p of parts) {
       const w = p.split(ARTIST_AND).map(x => x.trim()).filter(Boolean);
