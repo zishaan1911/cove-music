@@ -1459,3 +1459,73 @@ function likedPage() {
     + (list.length ? '' : '<div class="empty">Songs you like show up here. Tap ♡ in the player or use ⋯ on a song.</div>');
 }
 function added() {
+  const list = newestFirst(S.songs).slice(0, 200);
+  return hero({ kind: 'Collection', title: 'Recently added', meta: `Your newest ${list.length} songs`, artId: list.find(s => s.art)?.art, seed: 'added', list,
+    extra: '<button class="pill" data-act="save-list" data-list="{list}" data-name="Recently added">Save as playlist</button>' });
+}
+function topPage() {
+  const list = mostPlayed(S.songs).slice(0, 100);
+  return hero({ kind: 'Collection', title: 'Most played', meta: `Your top ${list.length} songs`, artId: list.find(s => s.art)?.art, seed: 'top', list,
+    extra: list.length ? '<button class="pill" data-act="save-list" data-list="{list}" data-name="Most played">Save as playlist</button>' : '' })
+    + (list.length ? '' : '<div class="empty">Play some music and your favourites show up here.</div>');
+}
+function allPage() { return hero({ kind: 'Collection', title: 'All songs', meta: `${S.songs.length} songs`, seed: 'all', list: S.songs }); }
+
+// ---------------------------------------------------------------- manage songs (desktop app only)
+// Filter the library, tick songs, delete them. The owner's desktop app removes them from the index and
+// moves the files to the Drive bin.
+const Manage = { q: '', artist: '', album: '', genre: '', lang: '', added: '', dupes: false, sort: 'Artist', sel: new Set(), last: -1, list: [], busy: false };
+const MG_LIMIT = 800;
+const MG_AGES = { 'Last 24 hours': 86400, 'Last 7 days': 7 * 86400, 'Last 30 days': 30 * 86400, 'Older than a year': -365 * 86400 };
+const mgNorm = t => t.toLowerCase().replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/\b(feat|ft)\.?\s.*$/, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const mgKey = s => mgNorm(s.artist) + '|' + mgNorm(s.title);
+
+function manageFiltered() {
+  const M = Manage, t = M.q.trim().toLowerCase(), now = Date.now() / 1000, age = MG_AGES[M.added];
+  let list = S.songs.filter(s => (!t || s.title.toLowerCase().includes(t) || s.artist.toLowerCase().includes(t) || s.album.toLowerCase().includes(t))
+    && (!M.artist || s.artist === M.artist) && (!M.album || s.albumKey === M.album) && (!M.genre || (s.genre || 'No genre') === M.genre)
+    && (!M.lang || s.lang === M.lang)
+    && (!age || (s.addedAt > 1e9 && (age > 0 ? now - s.addedAt < age : now - s.addedAt > -age))));
+  if (M.dupes) {
+    const count = new Map();
+    for (const s of S.songs) count.set(mgKey(s), (count.get(mgKey(s)) || 0) + 1);
+    list = list.filter(s => count.get(mgKey(s)) > 1).sort((a, b) => mgKey(a).localeCompare(mgKey(b)) || a.addedAt - b.addedAt);
+  } else if (M.sort === 'Recently Added') list.sort((a, b) => b.addedAt - a.addedAt);
+  else if (M.sort === 'Title') list.sort((a, b) => a.title.localeCompare(b.title));
+  else list.sort((a, b) => a.artist.localeCompare(b.artist) || a.album.localeCompare(b.album) || inAlbumOrder(a, b));
+  return list;
+}
+
+function managePage() {
+  if (!S.config.canUpload) return '<div class="empty">Managing songs works in the Cove desktop app.</div>';
+  const M = Manage;
+  const opts = (key, label, values) => `<select class="mg-sel" data-f="${key}" aria-label="${esc(label)}"><option value="">${esc(label)}</option>${values.map(([v, l]) =>
+    `<option value="${esc(v)}"${v === M[key] ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const uniq = arr => [...new Set(arr)].sort((a, b) => a.localeCompare(b));
+  const albums = S.albums.filter(a => !M.artist || a.songs.some(s => s.artist === M.artist));
+  const active = M.q || M.artist || M.album || M.genre || M.lang || M.added || M.dupes;
+  return `<div class="page mg"><h1>Manage Songs</h1>
+    <p class="mg-lead">Filter, tick the songs you don't want, and delete them for everyone.</p>
+    <div class="mg-filters">
+      <input id="mg-q" class="search-box" placeholder="Filter by title, artist or album" value="${esc(M.q)}" autocomplete="off">
+      <div class="mg-row-f">
+        ${opts('artist', 'All artists', S.artists.map(a => [a.name, a.name]))}
+        ${opts('album', 'All albums', albums.map(a => [a.key, a.title]))}
+        ${opts('genre', 'All genres', uniq(S.songs.map(s => s.genre || 'No genre')).map(g => [g, g]))}
+        ${opts('lang', 'All languages', uniq(S.songs.map(s => s.lang)).map(l => [l, l]))}
+        ${opts('added', 'Added any time', Object.keys(MG_AGES).map(k => [k, k]))}
+      </div>
+      <div class="mg-row-f">
+        <button class="pill${M.dupes ? ' on' : ''}" id="mg-dupes" aria-pressed="${M.dupes}">Possible duplicates</button>
+        ${M.dupes ? '' : chips('mgSort', ['Artist', 'Title', 'Recently Added'], M.sort).replace('class="chips"', 'class="chips mg-sort"')}
+        ${active ? '<button class="btn ghost mg-reset" id="mg-reset">Clear filters</button>' : ''}
+      </div>
+    </div>
+    <div class="mg-bar" id="mg-bar"></div>
+    <div id="mg-list"></div></div>`;
+}
+
+function renderManageList() {
+  const M = Manage, box = $('#mg-list'); if (!box) return;
+  M.list = manageFiltered();
+  const shown = M.list.slice(0, MG_LIMIT);
