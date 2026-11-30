@@ -74,3 +74,74 @@ object Account {
         }
         lib.onChanged = { schedule() }
     }
+
+    /** Shows Android's Google sign-in sheet. Returns an error message, or null on success or when cancelled. */
+    suspend fun signIn(activity: Activity): String? {
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(GetSignInWithGoogleOption.Builder(WEB_CLIENT_ID).build())
+            .build()
+        val credential = try {
+            CredentialManager.create(activity).getCredential(activity, request).credential
+        } catch (e: GetCredentialCancellationException) {
+            return null
+        } catch (e: GetCredentialException) {
+            return "Google sign-in didn't work (${e.type.substringAfterLast('.')}). If you aren't on the app's test-user list, ask whoever runs Cove to add you."
+        }
+        if (credential !is CustomCredential || credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            return "Google sign-in returned something unexpected."
+        }
+        val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val (code, body) = http("POST", "/api/auth/google", buildJsonObject { put("credential", idToken); put("device", library.deviceId) }.toString(), auth = false)
+                val j = json.parseToJsonElement(body).jsonObject
+                if (code !in 200..299) return@runCatching j["error"]?.jsonPrimitive?.contentOrNull ?: "Sign-in failed."
+                val u = j["user"]!!.jsonObject
+                val user = User(u.str("name"), u.str("email"), u.str("picture"))
+                prefs.edit().putString("token", j.str("token")).putString("name", user.name)
+                    .putString("email", user.email).putString("picture", user.picture).apply()
+                _user.value = user
+                sync()
+                null
+            }.getOrElse { "Couldn't reach Cove. Check your connection." }
+        }
+    }
+
+    /** Tells the library owner this phone opened TuneVault without signing in (phone model and app version only). */
+    fun hello() {
+        if (token.isNotBlank() || library.demo) return
+        scope.launch {
+            runCatching {
+                val body = buildJsonObject {
+                    put("device", library.deviceId)
+                    put("platform", "Android · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".take(40))
+                    put("app", "Android app ${dev.tunevault.BuildConfig.VERSION_NAME}")
+                }.toString()
+                http("POST", "/api/hello", body, auth = false)
+            }
+        }
+    }
+
+    suspend fun signOut() = withContext(Dispatchers.IO) {
+        runCatching { http("DELETE", "/api/auth/me", null) }
+        prefs.edit().remove("token").remove("name").remove("email").remove("picture").apply()
+        _user.value = null
+    }
+
+    /** Sends this phone's data, gets everyone's merged data back. Safe to call any time. */
+    suspend fun sync() {
+        if (token.isBlank() || library.demo) return
+        lock.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val body = buildJsonObject { put("data", toSync(library.user.value, library.deviceId)) }.toString()
+                    val (code, resp) = http("PUT", "/api/sync", body)
+                    if (code == 401) { signOut(); return@runCatching }
+                    if (code !in 200..299) return@runCatching
+                    val data = json.parseToJsonElement(resp).jsonObject["data"]?.jsonObject ?: return@runCatching
+                    library.replaceUser(fromSync(data, library.user.value))
+                    _lastSync.value = System.currentTimeMillis()
+                }
+            }
+        }
+    }
