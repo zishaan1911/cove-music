@@ -72,3 +72,79 @@ window.tvTint = img => {
 };
 const tone = (seed, l = 16) => `hsl(${hash(seed || '') % 360} 42% ${l}%)`;
 function art(id, seed, extra = '') {
+  const img = id ? `<img class="img" loading="lazy" alt="" src="${artUrl(id)}" onerror="this.remove()" onload="tvTint(this)" style="position:absolute;inset:0">` : '';
+  return `<div class="ph" style="${mesh(seed)}">${img}${extra}</div>`;
+}
+
+// ---------------------------------------------------------------- state
+const DEFAULT_USER = { liked: [], playlists: [], plays: {}, history: [], recent: [], onboarded: false, favArtists: [], favGenres: [], favLanguages: [] };
+const S = {
+  config: { mode: 'web', canUpload: false },
+  songs: [], byId: new Map(), albums: [], artists: [], mixes: [],
+  user: Object.assign({}, DEFAULT_USER, store.get('user', {})),
+  queue: [], order: [], pos: -1, shuffle: false, repeat: 0, // repeat: 0 off, 1 all, 2 one
+  panel: null, jobs: [], lists: new Map(), lyrics: null,
+};
+const saveUser = () => { store.set('user', S.user); Account.schedule(); };
+const deviceId = () => { let d = store.get('deviceId', ''); if (!d) { d = 'w' + Math.random().toString(36).slice(2, 10); store.set('deviceId', d); } return d; };
+const liked = id => S.user.liked.includes(id);
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { credentials: 'same-origin', ...opts });
+  if (r.status === 401) { Account.forget(); showGate(); throw new Error('locked'); }
+  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  return r;
+}
+
+// ---------------------------------------------------------------- library
+async function loadLibrary() {
+  const data = await (await api('api/library')).json();
+  const songs = (data.songs || []).map((s, i) => {
+    const artist = s.artist || 'Unknown artist';
+    const albumArtist = s.albumArtist && s.albumArtist !== artist ? s.albumArtist : '';
+    const owner = albumArtist || artist;
+    const album = s.album || 'Unknown album';
+    return {
+      id: s.id, title: s.title || 'Untitled', artist, album, albumArtist, owner,
+      albumKey: owner + '\u001f' + album, track: s.track || 0, disc: s.disc || 0,
+      duration: s.duration || 0, art: s.art || null, genre: s.genre || '', year: s.year || 0,
+      addedAt: s.added || i, lyrics: s.lyrics || null, lang: s.lang || 'Other', size: s.size || 0,
+    };
+  });
+  S.songs = songs;
+  S.byId = new Map(songs.map(s => [s.id, s]));
+  derive();
+}
+
+const inAlbumOrder = (a, b) => a.disc - b.disc || a.track - b.track || a.title.localeCompare(b.title);
+
+function derive() {
+  const albums = new Map(), artists = new Map();
+  for (const s of S.songs) {
+    if (!albums.has(s.albumKey)) albums.set(s.albumKey, { key: s.albumKey, title: s.album, artist: s.owner, songs: [] });
+    albums.get(s.albumKey).songs.push(s);
+    if (!artists.has(s.artist)) artists.set(s.artist, { name: s.artist, songs: [] });
+    artists.get(s.artist).songs.push(s);
+  }
+  S.albums = [...albums.values()].map(a => ({ ...a, songs: a.songs.sort(inAlbumOrder), art: a.songs.find(x => x.art)?.art }))
+    .sort((a, b) => a.title.localeCompare(b.title));
+  S.artists = [...artists.values()].map(a => ({ ...a, art: a.songs.find(x => x.art)?.art }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  S.mixes = recommend();
+}
+
+const newestFirst = list => list.slice().sort((a, b) => b.addedAt - a.addedAt);
+const mostPlayed = list => list.filter(s => S.user.plays[s.id] > 0).sort((a, b) => S.user.plays[b.id] - S.user.plays[a.id]);
+
+// ---------------------------------------------------------------- recommendations (runs locally)
+function recommend() {
+  const u = S.user, now = Date.now() / 1000, DAY = 86400;
+  // Language filter: suggestions only come from the languages picked in onboarding.
+  const inLang = u.favLanguages.length ? S.songs.filter(s => u.favLanguages.includes(s.lang)) : [];
+  const songs = inLang.length ? inLang : S.songs;
+  if (!songs.length) return [];
+  const likedSet = new Set(u.liked), played = new Set(Object.keys(u.plays));
+  const history = u.history.filter(e => S.byId.has(e.id));
+  const today = Math.floor(now / DAY);
+  const artistAff = {}, genreAff = {}, lastPlayed = {};
+  const add = (m, k, w) => { if (k) m[k] = (m[k] || 0) + w; };
