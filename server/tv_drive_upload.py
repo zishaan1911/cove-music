@@ -223,3 +223,154 @@ def upload_file(svc, folder_id: str, path: Path, name: str, mime: str) -> str:
             time.sleep(2 ** attempt * 3)
     raise RuntimeError("upload failed")
 
+
+def safe_name(text: str) -> str:
+    return re.sub(r'[\\/:*?"<>|]+', "_", text).strip()[:150] or "song"
+
+
+# ---------------------------------------------------------------- main
+
+def _print_event(e: dict) -> None:
+    """Default progress output for the command line."""
+    kind = e["type"]
+    if kind == "status":
+        print(e["text"])
+    elif kind == "plan":
+        if e.get("report"):
+            print(f"== {e['total']} songs: {e['new']} new, {e['duplicates']} duplicates (details in the report file)")
+        else:
+            print(f"== {e['name']}: {e['total']} songs, {e['new']} new, {e['duplicates']} duplicates")
+            print("\n".join(e["lines"]))
+    elif kind == "backfill":
+        print(f"   updated details (genre, year, lyrics...) for {e['count']} songs already in your library")
+    elif kind == "progress":
+        print(f"\r   uploaded {e['done']}/{e['total']}", end="", flush=True)
+    elif kind == "zip_done":
+        if e.get("uploaded"):
+            print(f"\n   done: {e['before_mb']:.0f} MB of songs uploaded as {e['after_mb']:.0f} MB\n")
+        else:
+            print()
+
+
+def upload_sources(sources: list[Path], *, dry_run: bool = False, summary_only: bool = False,
+                   bitrate: int = 128, emit=_print_event) -> dict:
+    """
+    Uploads every zip/folder in `sources`. Progress goes to `emit` as small dicts
+    (used by the command line and by the desktop app). Returns overall totals.
+    """
+    global FFMPEG
+    FFMPEG = FFMPEG or find_ffmpeg()
+    svc = drive_service()
+    state = load_state()
+    folder_id = ensure_folder(svc, state)
+    share_with_robot(svc, folder_id, state)
+    index = load_index(svc, state)
+    totals = {"songs": 0, "new": 0, "duplicates": 0, "uploaded": 0, "before_mb": 0.0, "after_mb": 0.0}
+
+    # Same shape the duplicate checker expects: key -> [(duration, label)]
+    library: dict[str, list[tuple[float, str]]] = {}
+    for s in index["songs"]:
+        library.setdefault(song_key(s["artist"], s["title"]), []).append(
+            (s.get("duration", 0), f"{s['artist']} - {s['title']} ({s.get('album', '')})"))
+    emit({"type": "status", "text": f"Your Drive library has {len(index['songs'])} songs.\n", "library": len(index["songs"])})
+
+    for source in sources:
+        source = Path(source)
+        with tempfile.TemporaryDirectory(prefix="tv-") as tmp:
+            tmp = Path(tmp)
+            files = collect(source, tmp / "in")
+            tracks = [read_track(p, rel) for p, rel in files]
+            by_source = {rel: p for p, rel in files}
+            new, skipped = plan(tracks, library)
+
+            lines = [f"   skip  {t.source}\n         {why}" for t, why in skipped]
+            lines += [f"   new   {t.source}   [{t.artist} - {t.title}]" for t in new]
+            if summary_only:
+                report = source.with_name(source.stem + " - TuneVault report.txt")
+                report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            emit({"type": "plan", "name": source.name, "total": len(tracks), "new": len(new),
+                  "duplicates": len(skipped), "report": summary_only, "lines": [] if summary_only else lines})
+            totals["songs"] += len(tracks)
+            totals["new"] += len(new)
+            totals["duplicates"] += len(skipped)
+            if not dry_run and skipped:
+                n = backfill(svc, folder_id, source, [t for t, why in skipped if why.startswith("already")], by_source, index)
+                if n:
+                    save_index(svc, state, folder_id, index)
+                    emit({"type": "backfill", "count": n})
+            if dry_run or not new:
+                emit({"type": "zip_done", "name": source.name, "uploaded": 0})
+                continue
+
+            # Fill in what the files are missing (album, genre, cover, lyrics), then re-read their tags.
+            try:
+                from tv_enrich import enrich_files
+                enrich_files([by_source[t.source] for t in new], FFMPEG,
+                             emit=lambda e: emit({"type": "details", "name": source.name, "done": e["done"], "total": e["total"]}))
+                new = [read_track(by_source[t.source], t.source) for t in new]
+            except Exception:
+                pass  # songs still upload with what they have
+
+            before = after = 0
+            failed = 0
+            for n, t in enumerate(new, 1):
+              try:
+                src = by_source[t.source]
+                meta = _album_meta(src)
+
+                # Cover art: embedded picture, else a cover image next to the song. Deduplicated by content.
+                art_id = None
+                cover = tmp / "cover.jpg"
+                if cover.exists():
+                    cover.unlink()
+                if extract_cover(src, cover) or (song_cover(src) and shutil.copy(song_cover(src), cover)) \
+                        or (folder_cover(src) and shutil.copy(folder_cover(src), cover)):
+                    digest = hashlib.sha1(cover.read_bytes()).hexdigest()
+                    art_id = index["covers"].get(digest)
+                    if not art_id:
+                        art_id = upload_file(svc, folder_id, cover, f"cover-{digest[:12]}.jpg", "image/jpeg")
+                        index["covers"][digest] = art_id
+
+                # Audio: convert unless it's already a small lossy file.
+                small_lossy = t.ext in KEEP_AS_IS and 0 < t.bitrate <= (bitrate + 32) * 1000
+                if small_lossy:
+                    out, mime = src, {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac"}.get(t.ext, "audio/ogg")
+                else:
+                    out, mime = tmp / f"song{n}.opus", "audio/ogg"
+                    convert(src, out, bitrate)
+                before += src.stat().st_size
+                after += out.stat().st_size
+
+                ext = ".opus" if out.suffix == ".opus" else t.ext
+                fid = upload_file(svc, folder_id, out, safe_name(f"{t.artist} - {t.title}") + ext, mime)
+                lyrics_text = find_lyrics(source, t.source, src)
+                index["songs"].append({
+                    "id": fid, "title": t.title, "artist": t.artist, "album": t.album or "Unknown album",
+                    "albumArtist": meta.get("albumartist", ""), "track": meta.get("track", 0), "disc": meta.get("disc", 0),
+                    "duration": round(t.duration, 1), "size": out.stat().st_size, "art": art_id, "mime": mime,
+                    "genre": meta.get("genre", ""), "year": meta.get("year", 0), "added": int(time.time()),
+                    "langTag": meta.get("language", ""),
+                    "lyrics": upload_lyrics(svc, folder_id, lyrics_text, fid) if lyrics_text else None,
+                    "lyricsLang": lyrics_language(lyrics_text),
+                })
+                library.setdefault(t.key, []).append((t.duration, "just uploaded"))
+                if out != src:
+                    out.unlink()
+              except SongFailed as ex:
+                failed += 1
+                emit({"type": "song_failed", "name": source.name, "reason": str(ex), "failed": failed})
+              except (OSError, subprocess.SubprocessError) as ex:
+                failed += 1
+                emit({"type": "song_failed", "name": source.name, "reason": type(ex).__name__, "failed": failed})
+              emit({"type": "progress", "name": source.name, "done": n, "total": len(new)})
+              if n % 20 == 0:  # save progress so an interrupted run doesn't lose the index
+                save_index(svc, state, folder_id, index)
+            save_index(svc, state, folder_id, index)
+            totals["uploaded"] += len(new) - failed
+            totals["failed"] = totals.get("failed", 0) + failed
+            totals["before_mb"] += before / 1e6
+            totals["after_mb"] += after / 1e6
+            emit({"type": "zip_done", "name": source.name, "uploaded": len(new) - failed, "failed": failed,
+                  "before_mb": before / 1e6, "after_mb": after / 1e6})
+    return totals
+
