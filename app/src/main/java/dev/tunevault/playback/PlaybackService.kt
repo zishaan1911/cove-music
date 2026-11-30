@@ -218,3 +218,73 @@ class PlaybackService : MediaSessionService() {
         dp = null
         false
     }
+
+    /** Our ten bands, mapped onto however many bands this phone's equalizer has (by frequency). */
+    private fun applyLegacy(sessionId: Int, s: PlaybackSettings, eqOn: Boolean) {
+        try {
+            if (!eqOn) eq?.enabled = false else {
+                val e = eq ?: Equalizer(0, sessionId).also { eq = it }
+                val (minMb, maxMb) = e.bandLevelRange.let { it[0].toInt() to it[1].toInt() }
+                val ours = EQ_FREQS.map { ln(it) }
+                for (b in 0 until e.numberOfBands) {
+                    val f = ln((e.getCenterFreq(b.toShort()) / 1000f).coerceAtLeast(20f))
+                    val i = ours.indexOfLast { it <= f }
+                    val db = s.eqPreamp + when {
+                        i < 0 -> s.eqGains.first()
+                        i >= ours.lastIndex -> s.eqGains.last()
+                        else -> {
+                            val t = (f - ours[i]) / (ours[i + 1] - ours[i])
+                            s.eqGains[i] + (s.eqGains[i + 1] - s.eqGains[i]) * t
+                        }
+                    }
+                    e.setBandLevel(b.toShort(), (db * 100).toInt().coerceIn(minMb, maxMb).toShort())
+                }
+                e.enabled = true
+            }
+        } catch (_: Throwable) {
+            // Some phones don't allow app equalizers (or another app holds it); playback carries on.
+        }
+        try {
+            if (!s.boostActive) loud?.enabled = false else {
+                val l = loud ?: LoudnessEnhancer(sessionId).also { loud = it }
+                l.setTargetGain(s.boostDb * 100)
+                l.enabled = true
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseFx() {
+        try { dp?.release() } catch (_: Throwable) {}
+        try { eq?.release() } catch (_: Throwable) {}
+        try { loud?.release() } catch (_: Throwable) {}
+        dp = null; eq = null; loud = null
+    }
+
+    private val scope = MainScope()
+    private var widgetJob: Job? = null
+    private var widgetArtKey: Any? = null
+    private var widgetArt: Bitmap? = null
+
+    /** Pushes the current song to the home-screen widget, loading small cover art in the background. */
+    private fun updateWidget(player: Player) {
+        val md = player.mediaMetadata
+        val title = md.title?.toString()
+        val artist = md.artist?.toString()
+        val playing = player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+        val artSource: Any? = md.artworkData ?: md.artworkUri
+        if (artSource == widgetArtKey || artSource == null) {
+            if (artSource == null) widgetArt = null
+            NowPlayingWidget.update(this, title, artist, playing, widgetArt)
+            return
+        }
+        NowPlayingWidget.update(this, title, artist, playing, null)
+        widgetJob?.cancel()
+        widgetJob = scope.launch {
+            val result = imageLoader.execute(ImageRequest.Builder(this@PlaybackService).data(artSource).size(192).allowHardware(false).build())
+            widgetArt = (result.drawable as? BitmapDrawable)?.bitmap
+            widgetArtKey = artSource
+            NowPlayingWidget.update(this@PlaybackService, title, artist, playing, widgetArt)
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
