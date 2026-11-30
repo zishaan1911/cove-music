@@ -78,3 +78,121 @@ object Recommender {
         if (out.size < 15) out += scored.filter { it !in out }.take(15 - out.size)
         return out
     }
+
+    fun build(allSongs: List<Song>, user: UserData, nowSec: Long = System.currentTimeMillis() / 1000): List<Mix> {
+        // Language filter: suggestions only come from the languages picked in onboarding / Settings.
+        val songs = if (user.favLanguages.isEmpty()) allSongs
+        else allSongs.filter { it.languageLabel in user.favLanguages }.ifEmpty { allSongs }
+        if (songs.isEmpty()) return emptyList()
+        val byId = songs.associateBy { it.id }
+        val liked = user.liked.toHashSet()
+        val history = user.history.filter { it.id in byId }
+        val today = nowSec / DAY
+
+        // ---- Taste profile: artist / genre affinity, recent plays weigh more ----
+        val artistAff = HashMap<String, Double>()
+        val genreAff = HashMap<String, Double>()
+        val lastPlayed = HashMap<String, Long>()
+        for (e in history) {
+            val s = byId[e.id] ?: continue
+            val w = exp(-(nowSec - e.at).coerceAtLeast(0) / (30.0 * DAY))
+            artistAff.merge(s.artist, w, Double::plus)
+            if (s.genre.isNotBlank()) genreAff.merge(s.genre, w, Double::plus)
+            lastPlayed[s.id] = maxOf(lastPlayed[s.id] ?: 0, e.at)
+        }
+        for (id in liked) {
+            val s = byId[id] ?: continue
+            artistAff.merge(s.artist, 2.0, Double::plus)
+            if (s.genre.isNotBlank()) genreAff.merge(s.genre, 1.5, Double::plus)
+        }
+        // Onboarding picks: a strong starting signal that real listening gradually outweighs.
+        user.favArtists.forEach { artistAff.merge(it, 3.0, Double::plus) }
+        user.favGenres.forEach { genreAff.merge(it, 2.0, Double::plus) }
+
+        // ---- Artists you play together (same listening session) are treated as related ----
+        val related = relatedArtists(history, byId)
+
+        fun score(s: Song): Double =
+            (artistAff[s.artist] ?: 0.0) + 0.6 * (genreAff[s.genre] ?: 0.0) + (if (s.id in liked) 1.5 else 0.0)
+
+        val played = user.plays.keys
+        val mixes = mutableListOf<Mix>()
+
+        // ---- No history yet: a varied starter mix ----
+        if (history.isEmpty() && liked.isEmpty() && user.favArtists.isEmpty() && user.favGenres.isEmpty()) {
+            // Round-robin across artists so the mix is varied, but keep going until it has enough songs.
+            val rnd = Random(today)
+            val queues = songs.groupBy { it.artist }.values.map { ArrayDeque(it.shuffled(rnd)) }.shuffled(rnd)
+            val starter = mutableListOf<Song>()
+            while (starter.size < 40 && queues.any { it.isNotEmpty() }) {
+                for (q in queues) if (q.isNotEmpty() && starter.size < 40) starter += q.removeFirst()
+            }
+            val label = if (user.favLanguages.isEmpty()) "your library" else user.favLanguages.joinToString(", ")
+            mixes += Mix("starter", "Start here", "A bit of everything in $label", starter)
+            return mixes
+        }
+
+        // ---- On Repeat: what you've played most in the last 30 days ----
+        val recentCounts = history.filter { nowSec - it.at < 30 * DAY }.groupingBy { it.id }.eachCount()
+        recentCounts.filterValues { it >= 2 }.entries.sortedByDescending { it.value }.take(30)
+            .mapNotNull { byId[it.key] }
+            .takeIf { it.size >= 3 }
+            ?.let { mixes += Mix("on_repeat", "On Repeat", "Songs you can't stop playing", it) }
+
+        // ---- Your picks: straight from onboarding, until there's real history ----
+        if (history.size < 20 && (user.favArtists.isNotEmpty() || user.favGenres.isNotEmpty())) {
+            val rnd = Random(today * 17)
+            songs.filter { it.artist in user.favArtists || it.genre in user.favGenres }
+                .sortedByDescending { score(it) }.take(60).shuffled(rnd).take(40)
+                .takeIf { it.size >= 3 }
+                ?.let { mixes += Mix("picks", "Your Picks", "Built from the artists and genres you chose", it) }
+        }
+
+        // ---- Daily Mixes: around your top genres (or artists when songs have no genre) ----
+        val useGenres = genreAff.size >= 2
+        val seeds = (if (useGenres) genreAff else artistAff).entries.sortedByDescending { it.value }.take(4).map { it.key }
+        val usedSeeds = mutableListOf<String>()
+        for (seed in seeds) {
+            if (mixes.count { it.id.startsWith("daily") } >= 3) break
+            val pool = if (useGenres) {
+                songs.filter { it.genre == seed }
+            } else {
+                val neighbours = related[seed].orEmpty().entries.sortedByDescending { it.value }.take(3).map { it.key }
+                songs.filter { it.artist == seed || it.artist in neighbours }
+            }
+            if (pool.size < 5) continue
+            val rnd = Random(today * 31 + seed.hashCode())
+            val familiar = pool.filter { it.id in played || it.id in liked }.sortedByDescending { score(it) }.take(25).shuffled(rnd)
+            val fresh = pool.filter { it.id !in played && it.id !in liked }.sortedByDescending { score(it) }.take(25).shuffled(rnd)
+            val mix = interleave(familiar, fresh).take(40)
+            val artists = mix.map { it.artist }.distinct().take(3).joinToString(", ")
+            usedSeeds += seed
+            mixes += Mix("daily${usedSeeds.size}", "Daily Mix ${usedSeeds.size}", artists.ifBlank { seed }, mix)
+        }
+
+        // ---- Discover: songs you haven't played that match your taste (changes weekly) ----
+        val week = today / 7
+        songs.filter { it.id !in played && it.id !in liked }
+            .map { it to score(it) + Random(week * 7919 + it.id.hashCode()).nextDouble() * 0.5 }
+            .filter { it.second > 0.2 }
+            .sortedByDescending { it.second }.take(30).map { it.first }
+            .takeIf { it.size >= 5 }
+            ?.let { mixes += Mix("discover", "Discover", "New to you, picked from what you like", it) }
+
+        // ---- Fresh Finds: recently added and not yet played, best matches first ----
+        // addedAt below 1e9 is an upload-order fallback, not a date, so it can't tell us "recent".
+        val dated = songs.filter { it.addedAt > 1_000_000_000L }
+        val newest = dated.maxOfOrNull { it.addedAt } ?: 0
+        dated.filter { newest - it.addedAt < 30 * DAY && it.id !in played }
+            .sortedByDescending { score(it) }.take(30)
+            .takeIf { it.size >= 3 }
+            ?.let { mixes += Mix("fresh", "Fresh Finds", "Just added, not played yet", it) }
+
+        // ---- Rediscover: favourites you haven't heard in two months ----
+        songs.filter { (it.id in liked || (user.plays[it.id] ?: 0) >= 3) && nowSec - (lastPlayed[it.id] ?: 0) > 60 * DAY }
+            .sortedByDescending { user.plays[it.id] ?: 0 }.take(30)
+            .takeIf { it.size >= 3 }
+            ?.let { mixes += Mix("rediscover", "Rediscover", "Old favourites you haven't played lately", it) }
+
+        return mixes
+    }
