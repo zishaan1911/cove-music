@@ -374,3 +374,94 @@ def upload_sources(sources: list[Path], *, dry_run: bool = False, summary_only: 
                   "before_mb": before / 1e6, "after_mb": after / 1e6})
     return totals
 
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Upload new songs to TuneVault on Google Drive, skipping duplicates.")
+    ap.add_argument("sources", nargs="*", type=Path, help="zip files or folders")
+    ap.add_argument("--relabel", action="store_true", help="re-detect song languages in the library (counts only)")
+    ap.add_argument("--fix-language", nargs=2, metavar=("FROM", "TO"),
+                    help='relabel every song currently detected as FROM to TO, and lock it (e.g. --fix-language Hindi English)')
+    ap.add_argument("--dry-run", action="store_true", help="report only, upload nothing")
+    ap.add_argument("--summary-only", action="store_true", help="print counts only; song names go to a report file")
+    ap.add_argument("--bitrate", type=int, default=128, help="Opus bitrate in kbps (default 128)")
+    args = ap.parse_args()
+    if args.relabel or args.fix_language:
+        svc = drive_service(); state = load_state(); folder_id = ensure_folder(svc, state)
+        index = load_index(svc, state)
+        if args.fix_language:
+            src_lang, dst_lang = args.fix_language
+            fixed = 0
+            for s in index["songs"]:
+                if (s.get("lang") or "Other").lower() == src_lang.lower():
+                    s["lang"] = "" if dst_lang.lower() == "other" else dst_lang.title()
+                    s["langManual"] = True  # never auto-relabelled again
+                    fixed += 1
+            print(f"Changed {fixed} songs from {src_lang} to {dst_lang}.")
+        else:  # read the lyrics of songs that have them but haven't been checked yet
+            todo = [x for x in index["songs"] if x.get("lyrics") and "lyricsLang" not in x]
+            print(f"Reading lyrics of {len(todo)} songs...", flush=True)
+            for x in todo:
+                try:
+                    x["lyricsLang"] = lyrics_language(svc.files().get_media(fileId=x["lyrics"]).execute().decode("utf-8", "replace"))
+                except Exception:
+                    pass
+        save_index(svc, state, folder_id, index)
+        counts: dict[str, int] = {}
+        for s in index["songs"]:
+            counts[s.get("lang") or "Other"] = counts.get(s.get("lang") or "Other", 0) + 1
+        print("Languages in your library:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda x: -x[1])))
+        return
+    if not args.sources:
+        ap.error("give at least one zip or folder")
+    upload_sources(args.sources, dry_run=args.dry_run, summary_only=args.summary_only, bitrate=args.bitrate)
+
+
+def _album_meta(path: Path) -> dict:
+    """Album artist, track/disc numbers, genre and year from tags."""
+    import mutagen
+    out = {}
+    try:
+        f = mutagen.File(path, easy=True)
+        tags = f.tags if f is not None else None
+        if tags:
+            def first(k):
+                v = tags.get(k)
+                return str(v[0]) if v else ""
+            out["albumartist"] = first("albumartist")
+            for k, name in (("tracknumber", "track"), ("discnumber", "disc")):
+                m = re.match(r"\d+", first(k))
+                out[name] = int(m.group()) if m else 0
+            out["genre"] = first("genre").split(";")[0].split("/")[0].strip()
+            out["language"] = first("language")
+            m = re.search(r"\d{4}", first("date") or first("originaldate"))
+            out["year"] = int(m.group()) if m else 0
+    except Exception:
+        pass
+    return out
+
+
+def embedded_lyrics(path: Path) -> str:
+    """Lyrics stored inside the audio file (MP3 USLT/SYLT, FLAC/Ogg LYRICS, M4A ©lyr)."""
+    import mutagen
+    try:
+        f = mutagen.File(path)
+        if f is None or not f.tags:
+            return ""
+        tags = f.tags
+        if hasattr(tags, "getall"):  # ID3 (MP3)
+            for frame in tags.getall("SYLT"):
+                lines = [f"[{ms // 60000:02d}:{ms // 1000 % 60:02d}.{ms % 1000 // 10:02d}]{text}" for text, ms in frame.text]
+                if lines:
+                    return "\n".join(lines)
+            for frame in tags.getall("USLT"):
+                if str(frame.text).strip():
+                    return str(frame.text)
+            return ""
+        for key in ("lyrics", "LYRICS", "unsyncedlyrics", "UNSYNCEDLYRICS", "\xa9lyr"):
+            v = tags.get(key)
+            if v:
+                return str(v[0] if isinstance(v, list) else v)
+    except Exception:
+        pass
+    return ""
+
