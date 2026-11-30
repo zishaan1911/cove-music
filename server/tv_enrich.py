@@ -188,3 +188,67 @@ def tag_from_spotify(folder: Path) -> int:
                 continue
     return tagged
 
+
+def enrich_folder(folder: Path, ffmpeg: str, emit=None) -> dict:
+    files = sorted(p for p in Path(folder).rglob("*") if p.is_file() and p.suffix.lower() in AUDIO)
+    return enrich_files(files, ffmpeg, emit)
+
+
+def enrich_files(files: list[Path], ffmpeg: str, emit=None) -> dict:
+    import mutagen
+    stats = {"songs": len(files), "genre": 0, "lyrics": 0, "cover": 0}
+    for n, p in enumerate(files, 1):
+        if emit:
+            emit({"type": "enrich", "done": n - 1, "total": len(files)})
+        try:
+            f = mutagen.File(p, easy=True)
+            if f is None:
+                continue
+            if f.tags is None:
+                f.add_tags()
+            tags = f.tags
+            get = lambda k: str(tags.get(k, [""])[0]) if tags.get(k) else ""
+            artist, title, album = get("artist"), get("title"), get("album")
+            duration = float(getattr(f.info, "length", 0) or 0)
+            if not (artist and title):
+                continue
+
+            has_pic = _has_picture(p, ffmpeg)
+            match = None
+            has_pic = has_pic or p.with_suffix(".jpg").exists()
+            if not album or not get("genre") or not get("albumartist") or not has_pic:
+                match = itunes_match(artist, title, duration, album)
+            if match:
+                changed = False
+                if not album and match.get("collectionName"):
+                    tags["album"] = re.sub(r"\s+-\s+(Single|EP)$", "", match["collectionName"]).strip(); changed = True
+                if not get("genre") and match.get("primaryGenreName"):
+                    tags["genre"] = match["primaryGenreName"]; stats["genre"] += 1; changed = True
+                if not get("albumartist"):
+                    tags["albumartist"] = match.get("collectionArtistName") or match.get("artistName") or _first_artist(artist)
+                    changed = True
+                if not get("date") and match.get("releaseDate"):
+                    tags["date"] = match["releaseDate"][:4]; changed = True
+                if changed:
+                    f.save()
+                if not has_pic and not p.with_suffix(".jpg").exists() and match.get("artworkUrl100"):
+                    art = match["artworkUrl100"].replace("100x100bb", "600x600bb")
+                    try:
+                        req = urllib.request.Request(art, headers=UA)
+                        with urllib.request.urlopen(req, timeout=20) as r:
+                            p.with_suffix(".jpg").write_bytes(r.read())
+                        stats["cover"] += 1
+                    except Exception:
+                        pass
+
+            lrc = p.with_suffix(".lrc")
+            if not lrc.exists():
+                text = lrclib_lyrics(artist, title, album, duration)
+                if text:
+                    lrc.write_text(text + "\n", encoding="utf-8")
+                    stats["lyrics"] += 1
+        except Exception:
+            continue  # a song we can't enrich still gets uploaded as it is
+    if emit:
+        emit({"type": "enrich", "done": len(files), "total": len(files)})
+    return stats
