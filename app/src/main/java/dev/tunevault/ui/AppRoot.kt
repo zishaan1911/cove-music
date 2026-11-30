@@ -69,3 +69,112 @@ import dev.tunevault.playback.PlayerUiState
 import kotlinx.coroutines.launch
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector)
+
+private val tabs = listOf(
+    Tab(Routes.HOME, "Listen Now", Icons.Outlined.PlayCircle, Icons.Filled.PlayCircle),
+    Tab(Routes.LIBRARY, "Library", Icons.Outlined.LibraryMusic, Icons.Filled.LibraryMusic),
+    Tab(Routes.SEARCH, "Search", Icons.Outlined.Search, Icons.Filled.Search),
+)
+
+@Composable
+fun AppRoot() {
+    val app = rememberApp()
+    val nav = rememberNavController()
+    val player by app.player.state.collectAsStateWithLifecycle()
+    val entry by nav.currentBackStackEntryAsState()
+    val route = entry?.destination?.route
+    val fullScreen = route == Routes.NOW_PLAYING || route == Routes.ONBOARDING
+    val hasPlayer = player.currentId != null
+
+    LaunchedEffect(Unit) { Updates.check() }
+    UpdateDialog()
+
+    // Listening needs a Google sign-in (demo mode for design checks is the only exception).
+    val account by dev.tunevault.data.Account.user.collectAsStateWithLifecycle()
+    if (account == null && !app.library.demo) {
+        LaunchedEffect(Unit) { app.player.pauseIfPlaying() }
+        SignInScreen()
+        return
+    }
+
+    // First run: pick languages, genres and artists once the library has loaded.
+    val userLoaded by app.library.userLoaded.collectAsStateWithLifecycle()
+    val user by app.library.user.collectAsStateWithLifecycle()
+    val songs by app.library.songs.collectAsStateWithLifecycle()
+    if (userLoaded && !user.onboarded && songs.isNotEmpty()) {
+        OnboardingScreen(onDone = {})
+        return
+    }
+
+    val bottomInset = if (hasPlayer) 196.dp else 124.dp
+    CompositionLocalProvider(LocalNav provides nav, LocalBottomInset provides bottomInset) {
+        Box(Modifier.fillMaxSize().background(Tv.bg)) {
+            NavHost(
+                navController = nav,
+                startDestination = Routes.HOME,
+                modifier = Modifier.fillMaxSize(),
+                enterTransition = { fadeIn(tween(200)) },
+                exitTransition = { fadeOut(tween(140)) },
+            ) {
+                composable(Routes.HOME) { HomeScreen() }
+                composable(Routes.SEARCH) { SearchScreen() }
+                composable(Routes.LIBRARY) { LibraryScreen() }
+                composable(Routes.LIBRARY_SECTION) { e -> LibraryListScreen(e.arguments?.getString("section").orEmpty()) }
+                composable(Routes.SETTINGS) { SettingsScreen() }
+                composable(Routes.STATS) { StatsScreen() }
+                composable(Routes.EQUALIZER) { EqualizerScreen() }
+                composable(Routes.ONBOARDING) { OnboardingScreen(onDone = { nav.popBackStack() }) }
+                composable(Routes.COLLECTION) { e ->
+                    CollectionScreen(
+                        type = e.arguments?.getString("type").orEmpty(),
+                        key = Uri.decode(e.arguments?.getString("key").orEmpty()),
+                    )
+                }
+                composable(
+                    Routes.NOW_PLAYING,
+                    // Rises from the mini player and goes back down the same way.
+                    enterTransition = { slideInVertically(tween(320)) { it } },
+                    exitTransition = { fadeOut(tween(120)) },
+                    popExitTransition = { slideOutVertically(tween(260)) { it } },
+                ) { NowPlayingScreen() }
+            }
+
+            if (app.library.demo) {
+                // Unmistakable marker that only made-up songs are on screen (checked before any screenshot).
+                Text(
+                    "DEMO MODE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 2.dp)
+                        .clip(CircleShape).background(Color(0xFFD70015)).padding(horizontal = 10.dp, vertical = 3.dp),
+                )
+            }
+            if (!fullScreen) {
+                // Scroll-edge fade instead of a hard bar: content dissolves under the floating chrome.
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bottomInset + 40.dp)
+                        .background(Brush.verticalGradient(listOf(Tv.bg.copy(alpha = 0f), Tv.bg.copy(alpha = 0.72f), Tv.bg.copy(alpha = 0.9f))))
+                )
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AnimatedVisibility(visible = hasPlayer) {
+                        MiniPlayer(
+                            state = player,
+                            onOpen = { nav.navigate(Routes.NOW_PLAYING) { launchSingleTop = true } },
+                            onToggle = app.player::togglePlay,
+                            onNext = app.player::next,
+                        )
+                    }
+                    TabBar(route) { tab ->
+                        nav.navigate(tab) {
+                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
