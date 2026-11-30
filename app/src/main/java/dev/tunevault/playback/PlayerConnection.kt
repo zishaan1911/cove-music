@@ -57,6 +57,16 @@ fun Song.toMediaItem(c: SourceConfig): MediaItem {
         // Cache by song id, not URL, so changing a password or token doesn't throw away downloaded songs.
         .setCustomCacheKey(id)
         .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
+        // Skip the silence at both ends, so one song runs straight into the next.
+        .apply {
+            val endSec = if (trailSec > 0 && durationSec > trailSec + leadSec + 5) durationSec - trailSec else 0.0
+            if (leadSec > 0 || endSec > 0) setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs((leadSec * 1000).toLong())
+                    .apply { if (endSec > 0) setEndPositionMs((endSec * 1000).toLong()) }
+                    .build()
+            )
+        }
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(title)

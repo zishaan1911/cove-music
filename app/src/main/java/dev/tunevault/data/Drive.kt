@@ -48,6 +48,8 @@ object Drive {
         val duration: Double = 0.0,
         val lyrics: String? = null,
         val lang: String = "",
+        val lead: Double = 0.0,
+        val trail: Double = 0.0,
     )
 
     private var key: Key? = null
@@ -156,6 +158,8 @@ object Drive {
                 durationSec = s.duration,
                 lyricsId = s.lyrics,
                 language = s.lang,
+                leadSec = s.lead,
+                trailSec = s.trail,
                 id = s.id,
                 title = s.title.ifBlank { "Untitled" },
                 artist = artist,
