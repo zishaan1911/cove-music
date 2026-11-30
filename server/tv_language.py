@@ -69,3 +69,74 @@ SPANISH_HINTS = re.compile(r"[ñ¿¡]|\b(amor|corazón|corazon|quiero|bailar|te 
 PORTUGUESE_HINTS = re.compile(r"[ãõç]|\b(saudade|coração|você|voce)\b", re.I)
 FRENCH_HINTS = re.compile(r"\b(je|tu es|moi|toi|mon|ma|mes|avec|pour|c'est|j'ai|l'amour|amour)\b", re.I)
 
+
+WESTERN_GENRES = re.compile(r"\b(pop|rock|hip.?hop|rap|r&b|rnb|soul|edm|electronic|dance|house|techno|trance|country|"
+                            r"jazz|blues|indie|alternative|metal|punk|folk|funk|disco|trap|drill|grime|lo.?fi)\b", re.I)
+
+
+# Common words per language, for telling lyrics apart (each list avoids words the others use a lot).
+LYRIC_WORDS = {
+    "Hindi": set("""hai hain tum tera teri tere mera meri mere hum dil pyaar pyar ishq jaan yaara kya nahi nahin
+        hoon ho ke ki ka se ko aaj raat zindagi sanam mohabbat tujhe mujhe kaise kahan kabhi jaana aaja khuda rabba
+        mahi tumhe tumse bhi phir saath naina yeh ye woh wo koi kuch mein main kar karo dekho jab tab abhi sab
+        bin aur hota hoga tha thi hua liye""".split()),
+    "Punjabi": set("""tainu mainu sanu tenu nu kudi munda gallan jatt jatti sohneya soniye vich di da de te ne
+        hun hor kithe tere ki ve laggi""".split()),
+    "English": set("""the and you i to me my is it in that of your on be for we love don't can't what all
+        just know like when oh baby so but this with now never want got feel""".split()),
+    "Spanish": set("que el la los las de y en mi te yo es por con para una lo me se como pero más mas quiero amor".split()),
+    "Portuguese": set("não você eu meu minha com para é um uma do da em que vai".split()),
+    "French": set("je tu le les et de un une est pas que moi toi mon ma avec pour dans".split()),
+    "Korean": set(),
+}
+
+
+def lyrics_language(text: str) -> str:
+    """Language of a song's lyrics, or "" if the lyrics don't make it clear."""
+    text = re.sub(r"\[[^\]]*\]", " ", text or "")  # LRC timestamps and [ar:] style tags
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) < 20:
+        return ""
+    counts: dict[str, int] = {}
+    for ch in letters:
+        cp = ord(ch)
+        for lo, hi, lang in SCRIPTS:
+            if lo <= cp <= hi:
+                counts[lang] = counts.get(lang, 0) + 1
+                break
+    if counts:
+        lang = max(counts, key=counts.get)
+        if counts[lang] >= 0.3 * len(letters):
+            if lang == "Arabic" and any(c in URDU_LETTERS for c in text):
+                return "Urdu"
+            if lang == "Chinese" and any(0x3040 <= ord(c) <= 0x30FF for c in text):
+                return "Japanese"
+            return lang
+    words = re.findall(r"[a-zà-ÿ']+", text.lower())
+    if len(words) < 30:
+        return ""
+    rate = {lang: sum(w in ws for w in words) / len(words) for lang, ws in LYRIC_WORDS.items() if ws}
+    desi = rate["Hindi"] + rate["Punjabi"]
+    if desi >= 0.08 and desi > rate["English"]:
+        return "Punjabi" if rate["Punjabi"] >= 0.04 and rate["Punjabi"] * 2 >= rate["Hindi"] else "Hindi"
+    best = max(rate, key=rate.get)
+    if best in ("Hindi", "Punjabi"):
+        best = max(("English", "Spanish", "Portuguese", "French"), key=rate.get)
+    second = max(v for k, v in rate.items() if k != best)
+    return best if rate[best] >= 0.08 and rate[best] >= 1.5 * second else ""
+
+
+def _tokens(text: str) -> list[str]:
+    t = unicodedata.normalize("NFKD", text.lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.findall(r"[a-z']+", t)
+
+
+def _english(word: str) -> bool:
+    if word in ENGLISH_WORDS:
+        return True
+    for suffix in ("s", "es", "ing", "ed", "in'"):
+        if word.endswith(suffix) and word[: -len(suffix)] in ENGLISH_WORDS:
+            return True
+    return False
+
