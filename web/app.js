@@ -598,3 +598,85 @@ function playSimilar(s) { playList(radio(s)); toast(`Playing songs like “${s.t
 
 function openSleep() {
   const st = Listen.sleep;
+  const note = st.endOfSong ? 'Pauses when this song ends' : st.until ? `Pauses in ${fmt((st.until - Date.now()) / 1000)}` : 'Music fades out and pauses';
+  modal(`<h3>Sleep Timer</h3><p class="set-note" style="margin:0 0 8px">${note}</p><div class="pick-list">
+    ${[15, 30, 45, 60].map(m => `<button data-m="${m}">${m} minutes</button>`).join('')}
+    <button data-end>End of this song${st.endOfSong ? ' ✓' : ''}</button>${Listen.sleepActive() ? '<button data-off>Turn off timer</button>' : ''}</div>
+    <div class="btns"><button class="btn ghost" data-close>Close</button></div>`, m => {
+    $('.pick-list', m).onclick = e => {
+      const b = e.target.closest('button'); if (!b) return; m.hidden = true;
+      if (b.dataset.m) Listen.sleepIn(+b.dataset.m); else if ('end' in b.dataset) Listen.sleepEnd(); else { Listen.cancelSleep(); toast('Sleep timer off'); }
+    };
+  });
+}
+
+// ---------------------------------------------------------------- songs kept on this device (web app)
+// The service worker keeps every song as it streams, up to a limit, dropping the least-played first.
+// Replays then come from this device: no trip to the server, and they work offline.
+const Offline = {
+  available: () => S.config?.mode === 'web' && 'serviceWorker' in navigator && 'caches' in window,
+  async ask(msg) {
+    const sw = navigator.serviceWorker?.controller || (await navigator.serviceWorker?.ready)?.active;
+    if (!sw) return null;
+    return new Promise(res => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = e => res(e.data);
+      sw.postMessage(msg, [ch.port2]);
+      setTimeout(() => res(null), 4000);
+    });
+  },
+  mb: b => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(b >= 10 * 1024 ** 3 ? 0 : 1)} GB` : b && b < 1024 ** 2 ? 'under 1 MB' : `${Math.round(b / 1024 ** 2)} MB`,
+  async summary() {
+    const el = $('#offline-sum'); if (!el) return;
+    const u = await this.ask({ type: 'audio-usage' });
+    if (u && $('#offline-sum')) $('#offline-sum').textContent = u.budget ? `${u.songs} · ${this.mb(u.used)}` : 'Off';
+  },
+};
+
+function openOffline() {
+  const limits = [[0, 'Off'], [512 * 1024 ** 2, '500 MB'], [1024 ** 3, '1 GB'], [2 * 1024 ** 3, '2 GB']];
+  Offline.ask({ type: 'audio-usage' }).then(u => {
+    u = u || { budget: 1024 ** 3, used: 0, songs: 0, full: 0 };
+    modal(`<h3>Songs on This Device</h3>
+      <p class="set-note" style="margin:6px 0 12px">Songs you play are kept here, so playing them again is instant, works offline and doesn't use the server. When it's full, the songs you play least make room.</p>
+      <div class="offline-meter"><i style="width:${u.budget ? Math.min(100, u.used / u.budget * 100) : 0}%"></i></div>
+      <p class="set-note" style="margin:8px 0 0">${u.budget ? `${u.songs} song${u.songs === 1 ? '' : 's'} · ${Offline.mb(u.used)} of ${Offline.mb(u.budget)}` : 'Off: every play streams from the server.'}</p>
+      <div class="set-label">Space to use</div>
+      <div class="chips" id="off-chips">${limits.map(([v, l]) => `<button class="pill${u.budget === v ? ' on' : ''}" data-b="${v}">${l}</button>`).join('')}</div>
+      <div class="btns">${u.used ? '<button class="btn ghost danger" id="off-clear">Remove all</button>' : ''}<button class="btn primary" data-close>Done</button></div>`, m => {
+      $('#off-chips', m).onclick = async e => {
+        const b = e.target.closest('[data-b]'); if (!b) return;
+        const budget = +b.dataset.b;
+        if (budget) navigator.storage?.persist?.().catch(() => {}); // ask the browser not to clear it when space is low
+        await Offline.ask({ type: 'audio-budget', budget });
+        toast(budget ? `Keeping up to ${Offline.mb(budget)} of songs` : 'Songs are no longer kept on this device');
+        m.hidden = true; openOffline(); Offline.summary();
+      };
+      $('#off-clear', m)?.addEventListener('click', async () => {
+        await Offline.ask({ type: 'audio-clear' }); toast('Removed songs from this device'); m.hidden = true; openOffline(); Offline.summary();
+      });
+    });
+  });
+}
+
+function openPlaybackSettings() {
+  const p = Listen.prefs;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  modal(`<h3>Playback</h3>
+    <div class="set-label">Fade between songs</div>
+    <div class="chips" id="fade-chips">${[[0, 'Off'], [3, '3 s'], [6, '6 s'], [10, '10 s']].map(([v, l]) => `<button class="pill${p.fade === v ? ' on' : ''}" data-fade="${v}">${l}</button>`).join('')}</div>
+    <p class="set-note">The song fades out as it ends and the next one fades in.${ios ? ' On iPhone, fades only work while the equalizer is on.' : ''}</p>
+    <div class="set-label">Equalizer</div>
+    <div class="group"><a href="#" id="open-eq"><span class="gi">${IC.eq(22)}</span><span class="gl">Equalizer &amp; Volume Boost</span><span class="gc">${esc(Listen.soundName())}</span><span class="chev">${IC.chev(14)}</span></a></div>
+    <div class="btns"><button class="btn primary" data-close>Done</button></div>`, m => {
+    const redraw = () => { m.hidden = true; openPlaybackSettings(); };
+    $('#fade-chips', m).onclick = e => { const b = e.target.closest('[data-fade]'); if (!b) return; p.fade = +b.dataset.fade; Listen.save(); redraw(); };
+    $('#open-eq', m).onclick = e => { e.preventDefault(); openEqualizer(); };
+  });
+}
+
+function openEqualizer() {
+  const p = Listen.prefs;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const names = [...Object.keys(EQ_PRESETS), ...Object.keys(p.eqCustom)];
+  const isMine = n => n in p.eqCustom;
