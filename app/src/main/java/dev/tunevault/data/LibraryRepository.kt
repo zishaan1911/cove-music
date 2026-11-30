@@ -222,3 +222,16 @@ class LibraryRepository(context: Context, private val settings: SettingsStore) {
             }
         }
     }
+
+    private fun editUser(change: (UserData) -> UserData) {
+        _user.update(change)
+        if (demo) return // demo changes are never saved
+        onChanged?.invoke()
+        val snapshot = _user.value
+        scope.launch {
+            writeLock.withLock {
+                runCatching { userFile.writeText(json.encodeToString(UserData.serializer(), snapshot)) }
+            }
+        }
+    }
+}
