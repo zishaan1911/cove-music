@@ -1083,3 +1083,82 @@ $('#main').addEventListener('dragstart', e => {
   e.dataTransfer.setData('text/x-tunevault', 'song');
 });
 $('#main').addEventListener('dragover', e => {
+  const row = e.target.closest('.song[draggable]'); if (dragFrom == null || !row) return;
+  e.preventDefault();
+  $$('.drop-before').forEach(r => r.classList.remove('drop-before')); row.classList.add('drop-before');
+});
+$('#main').addEventListener('drop', e => {
+  const row = e.target.closest('.song[draggable]'); if (dragFrom == null || !row) return;
+  e.preventDefault();
+  const p = S.user.playlists.find(x => x.id === row.closest('.songs').dataset.playlist);
+  if (p) { const [m] = p.songIds.splice(dragFrom, 1); p.songIds.splice(+row.dataset.i, 0, m); p.updatedAt = Date.now(); saveUser(); render(); }
+  dragFrom = null;
+});
+$('#main').addEventListener('dragend', () => { dragFrom = null; $$('.dragging,.drop-before').forEach(r => r.classList.remove('dragging', 'drop-before')); });
+
+function openMenu(items, e) {
+  const m = $('#menu');
+  m.innerHTML = items.map((it, i) => it === '-' ? '<hr>' : `<button data-i="${i}">${esc(it[0])}</button>`).join('');
+  m.hidden = false;
+  const x = Math.min(e.clientX, innerWidth - m.offsetWidth - 8), y = Math.min(e.clientY, innerHeight - m.offsetHeight - 8);
+  m.style.left = x + 'px'; m.style.top = y + 'px';
+  m.onclick = ev => { const b = ev.target.closest('button'); if (!b) return; m.hidden = true; items[+b.dataset.i][1](); };
+  setTimeout(() => document.addEventListener('click', () => (m.hidden = true), { once: true }), 0);
+}
+
+function openSongMenu(s, e, playlistId) {
+  e.stopPropagation();
+  const items = [
+    ['Play next', () => playNext(s)],
+    ['Add to queue', () => addToQueue(s)],
+    ['Play similar', () => playSimilar(s)],
+    ['Add to playlist…', () => pickPlaylist(s)],
+    [liked(s.id) ? 'Remove from Liked songs' : 'Add to Liked songs', () => toggleLike(s.id)],
+  ];
+  if (playlistId) items.push(['Remove from this playlist', () => {
+    const p = S.user.playlists.find(x => x.id === playlistId);
+    if (p) { p.songIds = p.songIds.filter(x => x !== s.id); p.updatedAt = Date.now(); saveUser(); render(); }
+  }]);
+  items.push('-', ['Go to album', () => go('album/' + encodeURIComponent(s.albumKey))], ['Go to artist', () => go('artist/' + encodeURIComponent(s.artist))]);
+  openMenu(items, e);
+}
+
+function modal(html, onReady) {
+  const m = $('#modal'); m.innerHTML = `<div class="dialog">${html}</div>`; m.hidden = false;
+  m.onclick = e => { if (e.target === m || e.target.closest('[data-close]')) m.hidden = true; };
+  onReady?.(m);
+  $('input', m)?.focus();
+}
+function askName(title, initial, confirm, onOk) {
+  modal(`<h3>${esc(title)}</h3><input type="text" id="nm" value="${esc(initial)}" maxlength="80">
+    <div class="btns"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="ok">${esc(confirm)}</button></div>`, m => {
+    const ok = () => { m.hidden = true; onOk($('#nm', m).value); };
+    $('#ok', m).onclick = ok; $('#nm', m).onkeydown = e => e.key === 'Enter' && ok();
+  });
+}
+function pickPlaylist(s) {
+  modal(`<h3>Add to playlist</h3><div class="pick-list"><button data-new>+ New playlist</button>${S.user.playlists.map(p =>
+    `<button data-id="${esc(p.id)}">${esc(p.name)} <span style="color:var(--muted)">· ${p.songIds.length}</span></button>`).join('')}</div>
+    <div class="btns"><button class="btn ghost" data-close>Cancel</button></div>`, m => {
+    $('.pick-list', m).onclick = e => {
+      const b = e.target.closest('button'); if (!b) return; m.hidden = true;
+      if ('new' in b.dataset) askName('New playlist', '', 'Create', n => { createPlaylist(n, [s.id]); toast('Added to ' + (n || 'My playlist')); });
+      else addToPlaylist(b.dataset.id, s.id);
+    };
+  });
+}
+$('#new-playlist').onclick = () => askName('New playlist', '', 'Create', n => go('playlist/' + createPlaylist(n).id));
+
+// ---------------------------------------------------------------- side panel: queue & lyrics
+function togglePanel(kind) {
+  S.panel = S.panel === kind ? null : kind;
+  $('#panel').hidden = !S.panel;
+  $('#btn-queue').classList.toggle('on', S.panel === 'queue');
+  $('#btn-lyrics').classList.toggle('on', S.panel === 'lyrics');
+  renderPanel();
+}
+
+async function renderPanel() {
+  const p = $('#panel');
+  if (!S.panel) return;
+  const s = current();
