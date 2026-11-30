@@ -769,3 +769,93 @@ function statsPage(periodArg = '') {
   const title = period === 'month' ? now.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : period === 'year' ? `Your ${now.getFullYear()} so far` : 'All time';
   const bars = (rows, ranked = true) => { const max = Math.max(1, ...rows.map(r => r[1])); return `<div class="group bars">${rows.map(([l, n], i) =>
     `<div class="bar-row">${ranked ? `<span class="rk">${i + 1}</span>` : ''}<div class="bl"><div>${esc(l)}</div><i><b style="width:${n / max * 100}%"></b></i></div><span class="gc">${n}</span></div>`).join('')}</div>`; };
+  const top = songs.slice(0, 10).map(([id]) => S.byId.get(id));
+  return head + `<div class="stat-hero" style="${mesh(title)}"><div class="k">${esc(title)}</div><div class="n">${minutes.toLocaleString()}</div><div class="k">minutes listened</div>
+    <div class="m">${ev.length} plays · ${songs.length} songs · ${artists.length} artists</div>${artists[0] ? `<div class="ta">Top artist: ${esc(artists[0][0])}</div>` : ''}</div>
+    ${section('Top Songs', songRows(top, { numbered: true }))}
+    ${section('Top Artists', bars(artists.slice(0, 5)))}
+    ${genres.length ? section('Top Genres', bars(genres.slice(0, 5))) : ''}
+    ${section('When You Listen', bars([['Morning', slots[0]], ['Afternoon', slots[1]], ['Evening', slots[2]], ['Night', slots[3]]], false))}</div>`;
+}
+
+// ---------------------------------------------------------------- song requests
+// Listeners paste a Spotify link for music they'd like added; the owner sees them in the desktop app.
+function requestCard() {
+  const who = Account.user ? `<div class="req-who">Sending as ${esc(Account.user.name || 'you')}</div>`
+    : `<input id="req-name" class="req-input" placeholder="Your name" maxlength="60" autocomplete="name" value="${esc(store.get('reqName', ''))}">`;
+  return `<div class="req-card"><h2>Didn't find your favorite songs?</h2>
+    <p>Share the Spotify link to a song, album or playlist and we'll try to add it.</p>
+    <input id="req-url" class="req-input" placeholder="https://open.spotify.com/…" inputmode="url" autocomplete="off">
+    ${who}<button class="btn primary" data-act="send-request">Send</button><div class="req-msg" id="req-msg" role="status"></div></div>`;
+}
+
+async function sendRequest() {
+  const url = $('#req-url')?.value.trim() || '', name = $('#req-name')?.value.trim() || '';
+  const msg = $('#req-msg'), btn = $('[data-act="send-request"]');
+  const say = (t, bad) => { msg.textContent = t; msg.classList.toggle('bad', !!bad); };
+  if (!/^(https?:\/\/)?(open\.spotify\.com|spotify\.link)\//.test(url)) return say('Paste a Spotify link, like https://open.spotify.com/track/…', true);
+  if (!Account.user && !name) return say('Add your name so we know who asked.', true);
+  if (name) store.set('reqName', name);
+  btn.disabled = true; say('Sending…');
+  try {
+    const headers = { 'content-type': 'application/json', ...(Account.token ? { authorization: `Bearer ${Account.token}` } : {}) };
+    const r = await fetch('api/requests', { method: 'POST', headers, body: JSON.stringify({ url: url.startsWith('http') ? url : 'https://' + url, name }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return say(j.error || "Couldn't send that. Try again.", true);
+    $('#req-url').value = '';
+    say(j.duplicate ? 'Someone already asked for that one. It\'s on the list!' : 'Thanks! Your request was sent.');
+  } catch { say("Couldn't reach Cove. Check your connection.", true); }
+  finally { btn.disabled = false; }
+}
+
+// Owner view (desktop app only).
+const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${Math.max(1, m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(ms).toLocaleDateString(); };
+function requestsPage() {
+  setTimeout(loadRequests);
+  setTimeout(loadFetch);
+  return `<div class="page"><h1>Requests</h1><p class="set-note" style="margin:6px 0 16px">Spotify links people sent from the web app.</p><div id="fetch-bar"></div><div id="req-list"><div class="empty" style="padding-left:0">Loading…</div></div></div>`;
+}
+async function loadRequests() {
+  const el = $('#req-list'); if (!el) return;
+  try {
+    const r = await fetch('api/requests');
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 403) { el.innerHTML = '<div class="empty" style="padding-left:0">This computer doesn\'t have the requests key yet.</div>'; return; }
+    if (!r.ok) throw new Error();
+    S.requests = j.requests || [];
+    renderRequests();
+  } catch { el.innerHTML = '<div class="empty" style="padding-left:0">Couldn\'t load requests. Check your connection.</div>'; }
+}
+/** Sidebar count of requests not yet added (desktop app). */
+async function requestBadge() {
+  try { const r = await fetch('api/requests'); if (r.ok) { S.requests = (await r.json()).requests || []; renderRequests(); } } catch { /* offline */ }
+}
+function renderRequests() {
+  const list = S.requests || [];
+  const open = list.filter(x => !x.done).length;
+  $$('[data-nav="requests"] .badge').forEach(b => { b.textContent = open || ''; b.hidden = !open; });
+  renderFetchBar();
+  const el = $('#req-list'); if (!el) return;
+  if (!list.length) { el.innerHTML = '<div class="empty" style="padding-left:0">No requests yet.</div>'; return; }
+  const kind = k => ({ track: 'Song', album: 'Album', playlist: 'Playlist', artist: 'Artist' }[k] || 'Link');
+  el.innerHTML = `<div class="req-list">${list.map(x => `<div class="req${x.done ? ' done' : ''}" data-id="${esc(x.id)}">
+    <div class="thumb">${x.thumb ? `<img alt="" src="${esc(x.thumb)}" referrerpolicy="no-referrer">` : IC.note(20)}</div>
+    <div class="tx"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.title || x.url)}</a>
+      <div>${kind(x.kind)} · from <b>${esc(x.name)}</b>${x.signedIn ? ' (signed in)' : ''} · ${esc(ago(x.at))}</div></div>
+    ${fetchCell(x)}<button class="pill" data-req="done">${x.done ? 'Undo' : 'Mark added'}</button><button class="icon" data-req="rm" title="Remove" aria-label="Remove">✕</button></div>`).join('')}</div>`;
+  el.onclick = async e => {
+    const b = e.target.closest('[data-req]'); if (!b) return;
+    const id = b.closest('.req').dataset.id, x = S.requests.find(r => r.id === id);
+    if (b.dataset.req === 'fetch') return startFetch({ items: [{ id, url: x.url, title: x.title }] });
+    if (b.dataset.req === 'stop') return startFetch({ cancel: id });
+    const r = b.dataset.req === 'rm'
+      ? await fetch('api/requests?id=' + encodeURIComponent(id), { method: 'DELETE' })
+      : await fetch('api/requests', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, done: !x.done }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { S.requests = j.requests || []; renderRequests(); } else toast("Couldn't update that request");
+  };
+}
+
+
+// Request -> Sunnify download -> genre, lyrics, covers -> upload (desktop app; the work happens in the app itself).
+function fetchCell(x) {
