@@ -32,7 +32,7 @@ object Recommender {
         }
         for (e in history.sortedBy { it.at }) {
             if (e.at - lastAt > 30 * 60) close()
-            byId[e.id]?.let { session += it.artist }
+            byId[e.id]?.let { session += it.artistNames }
             lastAt = e.at
         }
         close()
@@ -49,14 +49,15 @@ object Recommender {
         val allSongs = if (user.favLanguages.isEmpty()) library
         else library.filter { it.languageLabel in user.favLanguages || it.languageLabel == seed.languageLabel }
         val byId = allSongs.associateBy { it.id }
-        val related = relatedArtists(user.history.filter { it.id in byId }, byId)[seed.artist].orEmpty()
+        val allRelated = relatedArtists(user.history.filter { it.id in byId }, byId)
+        val related = seed.artistNames.flatMap { allRelated[it].orEmpty().entries }.associate { it.key to it.value }
         val maxRel = related.values.maxOrNull() ?: 1.0
         val liked = user.liked.toHashSet()
         val rnd = Random(System.currentTimeMillis())
         val scored = allSongs.asSequence().filter { it.id != seed.id }.map { s ->
             var sc = 0.0
-            if (s.artist == seed.artist) sc += 3.0
-            sc += 2.0 * ((related[s.artist] ?: 0.0) / maxRel)
+            if (s.artistNames.any { it in seed.artistNames }) sc += 3.0
+            sc += 2.0 * ((s.artistNames.maxOfOrNull { related[it] ?: 0.0 } ?: 0.0) / maxRel)
             if (s.genre.isNotBlank() && s.genre == seed.genre) sc += 1.6
             if (s.language.isNotBlank() && s.language == seed.language) sc += 0.6
             if (s.year > 0 && seed.year > 0 && kotlin.math.abs(s.year - seed.year) <= 3) sc += 0.4
@@ -96,13 +97,13 @@ object Recommender {
         for (e in history) {
             val s = byId[e.id] ?: continue
             val w = exp(-(nowSec - e.at).coerceAtLeast(0) / (30.0 * DAY))
-            artistAff.merge(s.artist, w, Double::plus)
+            s.artistNames.forEach { artistAff.merge(it, w, Double::plus) }
             if (s.genre.isNotBlank()) genreAff.merge(s.genre, w, Double::plus)
             lastPlayed[s.id] = maxOf(lastPlayed[s.id] ?: 0, e.at)
         }
         for (id in liked) {
             val s = byId[id] ?: continue
-            artistAff.merge(s.artist, 2.0, Double::plus)
+            s.artistNames.forEach { artistAff.merge(it, 2.0, Double::plus) }
             if (s.genre.isNotBlank()) genreAff.merge(s.genre, 1.5, Double::plus)
         }
         // Onboarding picks: a strong starting signal that real listening gradually outweighs.
@@ -113,7 +114,7 @@ object Recommender {
         val related = relatedArtists(history, byId)
 
         fun score(s: Song): Double =
-            (artistAff[s.artist] ?: 0.0) + 0.6 * (genreAff[s.genre] ?: 0.0) + (if (s.id in liked) 1.5 else 0.0)
+            (s.artistNames.maxOfOrNull { artistAff[it] ?: 0.0 } ?: 0.0) + 0.6 * (genreAff[s.genre] ?: 0.0) + (if (s.id in liked) 1.5 else 0.0)
 
         val played = user.plays.keys
         val mixes = mutableListOf<Mix>()
@@ -142,7 +143,7 @@ object Recommender {
         // ---- Your picks: straight from onboarding, until there's real history ----
         if (history.size < 20 && (user.favArtists.isNotEmpty() || user.favGenres.isNotEmpty())) {
             val rnd = Random(today * 17)
-            songs.filter { it.artist in user.favArtists || it.genre in user.favGenres }
+            songs.filter { s -> s.artistNames.any { it in user.favArtists } || s.genre in user.favGenres }
                 .sortedByDescending { score(it) }.take(60).shuffled(rnd).take(40)
                 .takeIf { it.size >= 3 }
                 ?.let { mixes += Mix("picks", "Your Picks", "Built from the artists and genres you chose", it) }
@@ -158,7 +159,7 @@ object Recommender {
                 songs.filter { it.genre == seed }
             } else {
                 val neighbours = related[seed].orEmpty().entries.sortedByDescending { it.value }.take(3).map { it.key }
-                songs.filter { it.artist == seed || it.artist in neighbours }
+                songs.filter { s -> s.artistNames.any { it == seed || it in neighbours } }
             }
             if (pool.size < 5) continue
             val rnd = Random(today * 31 + seed.hashCode())
