@@ -680,3 +680,180 @@ class Fetcher:
 # ---------------------------------------------------------------- HTTP server
 
 def make_handler(source, jobs: Jobs, state: dict, as_web: bool = False, fetcher: Fetcher | None = None):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):  # keep quiet
+            pass
+
+        def _send(self, code: int, body: bytes = b"", ctype: str = "application/json", extra: dict | None = None):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _json(self, obj, code=200):
+            self._send(code, json.dumps(obj).encode())
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            path = unquote(url.path)
+            state["last_ping"] = time.time()
+            if path == "/api/config":
+                cfg = {"mode": "web", "canUpload": False} if as_web else {"mode": "desktop", "canUpload": True}
+                # Google only accepts sign-in from the approved port.
+                cfg["googleClientId"] = GOOGLE_WEB_CLIENT_ID if self.server.server_address[1] == DEFAULT_PORT else ""
+                return self._json(cfg)
+            if path.startswith("/api/auth/") or path == "/api/sync":
+                return self._relay()
+            if path == "/api/requests":
+                return self._requests()
+            if path == "/api/admin":
+                return self._admin()
+            if path == "/api/showcase":
+                covers = self._covers()
+                n = max(1, min(24, int((parse_qs(url.query).get("n") or ["5"])[0] or 5)))
+                return self._json({"covers": random.sample(covers, min(n, len(covers)))})
+            if path.startswith("/api/cover/"):
+                cid = path[len("/api/cover/"):]
+                return self._file(cid) if cid in self._covers() else self._send(404, b"")
+            if path == "/api/ping":
+                return self._json({"ok": True})
+            if path == "/api/library":
+                try:
+                    return self._send(200, source.library(), extra={"Cache-Control": "no-store"})
+                except Exception as ex:
+                    return self._json({"error": str(ex)}, 502)
+            if path == "/api/jobs":
+                return self._json(jobs.public())
+            if path == "/api/fetch":
+                return self._json(fetcher.public() if fetcher else {"available": False, "items": []})
+            if path.startswith("/api/file/"):
+                return self._file(path[len("/api/file/"):])
+            return self._static(path)
+
+        do_HEAD = do_GET
+
+        def _file(self, file_id: str):
+            try:
+                r = source.open(file_id, self.headers.get("Range"))
+            except Exception as ex:
+                return self._json({"error": str(ex)}, 502)
+            try:
+                if r.status_code not in (200, 206):
+                    return self._send(r.status_code if r.status_code < 600 else 502, b"")
+                self.send_response(r.status_code)
+                for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                    if r.headers.get(h):
+                        self.send_header(h, r.headers[h])
+                if not r.headers.get("Accept-Ranges"):
+                    self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "private, max-age=86400")  # file ids never change
+                self.end_headers()
+                if self.command == "HEAD":
+                    return
+                for chunk in r.iter_content(64 * 1024):
+                    self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass  # the player skipped ahead or the window closed
+            finally:
+                r.close()
+
+        def _static(self, path: str):
+            rel = "index.html" if path in ("/", "") else path.lstrip("/")
+            f = (WEB / rel).resolve()
+            if WEB.resolve() not in f.parents or not f.is_file():
+                return self._send(404, b"not found", "text/plain")
+            ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+            self._send(200, f.read_bytes(), ctype, {"Cache-Control": "no-cache"})
+
+        def _requests(self):
+            """Song requests. The owner's desktop app reads them with the key in ~/.tunevault (never sent to the page)."""
+            if isinstance(source, DemoSource) and self.command == "GET":
+                now = int(time.time() * 1000)
+                demo = [
+                    {"id": "d1", "url": "https://open.spotify.com/track/0000000000000000000001", "kind": "track", "title": "Example Song", "thumb": "", "name": "Sam", "signedIn": True, "at": now - 3_600_000, "done": False},
+                    {"id": "d2", "url": "https://open.spotify.com/playlist/0000000000000000000002", "kind": "playlist", "title": "Road Trip Mix", "thumb": "", "name": "Alex", "signedIn": False, "at": now - 86_400_000, "done": True},
+                ]
+                return self._json({"requests": demo})
+            if self.command == "DELETE" and fetcher:
+                rid = parse_qs(urlparse(self.path).query).get("id", [""])[0]
+                if rid:
+                    fetcher.cancel(rid)
+            extra = {}
+            key_file = HOME / "requests_admin_key.txt"
+            if not as_web and self.command != "POST" and key_file.exists():
+                extra["x-tv-admin"] = key_file.read_text(encoding="utf-8").strip()
+            return self._relay(extra)
+
+        def _covers(self) -> list:
+            """Album-cover ids in the library (for the sign-in screen when testing the web app here)."""
+            try:
+                data = json.loads(source.library())
+                return sorted({x["art"] for x in data.get("songs", []) if x.get("art")})
+            except Exception:
+                return []
+
+        def _admin(self):
+            """People & Stats for the owner. Only the owner's desktop app has the key; the web app never does."""
+            if isinstance(source, DemoSource) and self.command == "DELETE":
+                return self._json({"ok": True})
+            if isinstance(source, DemoSource):
+                now = int(time.time())
+                ids = [f"song{i}" for i in range(1, 10)]
+                def hist(n, step):
+                    return [[ids[(i * 5) % len(ids)], now - i * step] for i in range(n)]
+                people = [
+                    {"name": "Sam Example", "email": "sam@example.com", "picture": "", "joined": (now - 40 * 86400) * 1000,
+                     "lastActive": (now - 3600) * 1000, "plays": 412, "playsThisWeek": 38, "liked": 27, "playlists": 3, "recent": hist(60, 4000)},
+                    {"name": "Alex Example", "email": "alex@example.com", "picture": "", "joined": (now - 12 * 86400) * 1000,
+                     "lastActive": (now - 3 * 86400) * 1000, "plays": 96, "playsThisWeek": 4, "liked": 9, "playlists": 1, "recent": hist(30, 20000)},
+                    {"name": "Kim Example", "email": "kim@example.com", "picture": "", "joined": (now - 60 * 86400) * 1000,
+                     "lastActive": (now - 45 * 86400) * 1000, "plays": 33, "playsThisWeek": 0, "liked": 2, "playlists": 0, "recent": []},
+                ]
+                daily = {time.strftime("%Y-%m-%d", time.gmtime(now - d * 86400)): (d * 7) % 23 + 2 for d in range(30)}
+                anon = [
+                    {"device": "w1demo01", "platform": "iPhone/iPad · Safari", "app": "web", "country": "IN", "city": "Example City",
+                     "first": (now - 2 * 86400) * 1000, "last": (now - 600) * 1000, "visits": 3},
+                    {"device": "a1demo02", "platform": "Android", "app": "Android app", "country": "GB", "city": "",
+                     "first": (now - 9 * 86400) * 1000, "last": (now - 5 * 86400) * 1000, "visits": 1},
+                ]
+                return self._json({"totals": {"users": 3, "notSignedIn": 2, "active7": 2, "active30": 2, "plays": 541},
+                                   "users": people, "anonymous": anon, "songPlays": {i: (n * 13) % 40 + 1 for n, i in enumerate(ids)}, "daily": daily})
+            key_file = HOME / "requests_admin_key.txt"
+            if as_web or not key_file.exists():
+                return self._json({"error": "owner only"}, 403)
+            return self._relay({"x-tv-admin": key_file.read_text(encoding="utf-8").strip()})
+
+        def _fetch(self):
+            """Owner only: download requested songs with Sunnify and add them to the library.
+            Body: {"items": [{id, url, title}]} | {"pending": true} | {"auto": true/false}"""
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            body = self.rfile.read(length) if length else b""
+            if not fetcher:
+                return self._json({"error": "owner only"}, 403)
+            try:
+                data = json.loads(body or b"{}")
+            except ValueError:
+                return self._json({"error": "bad request"}, 400)
+            if "auto" in data:
+                fetcher.set_auto(bool(data["auto"]))
+            if data.get("cancel"):
+                fetcher.cancel(str(data["cancel"])[:40])
+            queued = 0
+            if data.get("pending"):
+                try:
+                    queued += fetcher.add_pending(manual=True) if not isinstance(source, DemoSource) else 0
+                except FetchProblem as ex:
+                    return self._json({"error": str(ex)}, 400)
+                except Exception:
+                    return self._json({"error": "Can't reach the Cove server. Check your connection."}, 502)
+            for it in (data.get("items") or [])[:50]:
+                url_ = str(it.get("url", ""))
+                if SPOTIFY_URL.match(url_) or isinstance(source, DemoSource):
+                    queued += fetcher.add(str(it.get("id", ""))[:40] or uuid.uuid4().hex[:16], url_, str(it.get("title", ""))[:120])
+            return self._json({**fetcher.public(), "queued": queued})
