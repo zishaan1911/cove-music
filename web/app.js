@@ -938,3 +938,78 @@ function renderPeople(el, d) {
   const top = Object.entries(d.songPlays || {}).sort((a, b) => b[1] - a[1]).map(([id, n]) => [S.byId.get(id), n]).filter(([s]) => s).slice(0, 10);
   const artists = {}; Object.entries(d.songPlays || {}).forEach(([id, n]) => { const s = S.byId.get(id); if (s) artists[s.artist] = (artists[s.artist] || 0) + n; });
   const topArtists = Object.entries(artists).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const rows = (d.users || []).map((u, i) => {
+    const fav = {}; (u.recent || []).forEach(([id]) => { const s = S.byId.get(id); if (s) fav[s.artist] = (fav[s.artist] || 0) + 1; });
+    const favArtist = Object.entries(fav).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const last = (u.recent || []).slice().sort((a, b) => b[1] - a[1])[0]; const lastSong = last && S.byId.get(last[0]);
+    const active = Date.now() - u.lastActive < 7 * 86400000;
+    return `<details class="person"><summary>
+      <span class="av" style="${u.picture ? '' : mesh(u.name)}">${u.picture ? `<img alt="" src="${esc(u.picture)}" referrerpolicy="no-referrer">` : esc((u.name || '?')[0].toUpperCase())}</span>
+      <span class="pn"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></span>
+      <span class="pl"><span class="dot${active ? ' on' : ''}"></span>${esc(since(u.lastActive))}</span>
+      <span class="pc">${Number(u.plays || 0).toLocaleString()} plays</span></summary>
+      <div class="pd"><div>Joined <b>${u.joined ? new Date(u.joined).toLocaleDateString() : '—'}</b></div><div>This week <b>${u.playsThisWeek || 0} plays</b></div>
+        <div>Liked <b>${u.liked || 0}</b></div><div>Playlists <b>${u.playlists || 0}</b></div>
+        ${favArtist ? `<div>Listens to most <b>${esc(favArtist)}</b></div>` : ''}${lastSong ? `<div>Last played <b>${esc(lastSong.title)} · ${esc(lastSong.artist)}</b></div>` : ''}</div></details>`;
+  }).join('');
+  const bars = rows2 => { const m = Math.max(1, ...rows2.map(r => r[1])); return `<div class="group bars">${rows2.map(([l, n], i) =>
+    `<div class="bar-row"><span class="rk">${i + 1}</span><div class="bl"><div>${esc(l)}</div><i><b style="width:${n / m * 100}%"></b></i></div><span class="gc">${n}</span></div>`).join('')}</div>`; };
+  const anon = (d.anonymous || []).map(a => `<div class="person"><summary style="cursor:default">
+      <span class="av anon">${IC.person(20)}</span>
+      <span class="pn"><b>${esc(a.platform || 'Unknown device')}</b><span>${esc([a.city, a.country].filter(Boolean).join(', ') || 'Location unknown')} · ${esc(a.app || '')}</span></span>
+      <span class="pl">${esc(since(a.last))}</span>
+      <span class="pc">${a.visits || 1} visit${(a.visits || 1) > 1 ? 's' : ''}</span>
+      <button class="icon" data-anon="${esc(a.device)}" title="Remove from list" aria-label="Remove from list">✕</button></summary></div>`).join('');
+  el.innerHTML = `<div class="tiles">${tile(t.users, 'people signed in')}${tile(t.notSignedIn, 'not signed in')}${tile(t.active7, 'active this week')}${tile(t.plays, 'total plays')}</div>
+    ${section('Plays per day', chart)}
+    ${section('People', rows ? `<div class="people">${rows}</div>` : '<div class="empty" style="padding-left:0">Nobody has signed in yet.</div>')}
+    ${section('Not signed in', anon ? `<div class="people">${anon}</div><p class="set-note" style="margin-top:8px">Devices that opened Cove but haven't signed in. They can't play anything until they do.</p>`
+      : '<div class="empty" style="padding-left:0">Nobody is waiting at the sign-in screen.</div>')}
+    ${top.length ? section('Most played by everyone', bars(top.map(([s, n]) => [`${s.title} · ${s.artist}`, n]))) : ''}
+    ${topArtists.length ? section('Top artists for everyone', bars(topArtists)) : ''}
+    <div class="footnote" style="padding-left:0"><a href="#" data-act="reload-people">Refresh</a></div>`;
+  el.onclick = async e => {
+    const b = e.target.closest('[data-anon]'); if (!b) return;
+    const r = await fetch('api/admin?anon=' + encodeURIComponent(b.dataset.anon), { method: 'DELETE' }).catch(() => null);
+    if (r?.ok) b.closest('.person').remove(); else toast("Couldn't remove that");
+  };
+}
+
+// ---------------------------------------------------------------- mini player (desktop Chrome / Edge)
+// A small always-on-top window with the cover and controls (Document Picture-in-Picture).
+var Mini = { // var: the player code above calls Mini?.update() before this line runs
+  win: null,
+  supported: () => 'documentPictureInPicture' in window,
+  async toggle() {
+    if (this.win) { this.win.close(); return; }
+    try {
+      const w = await documentPictureInPicture.requestWindow({ width: 340, height: 132 });
+      this.win = w;
+      const st = w.document.createElement('style');
+      st.textContent = `*{box-sizing:border-box;margin:0}body{font:14px Inter,system-ui,sans-serif;background:#1c1c1e;color:#fff;display:flex;gap:12px;align-items:center;padding:12px;height:100vh;overflow:hidden;user-select:none}
+        .art{width:96px;height:96px;border-radius:10px;flex:none;position:relative;overflow:hidden;background:#333}.art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+        .r{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}.t{font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.a{color:rgba(235,235,245,.62);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .b{display:flex;gap:6px;align-items:center;margin-top:4px}button{background:none;border:0;color:#fff;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;cursor:pointer}button:hover{background:rgba(255,255,255,.12)}
+        .bar{height:3px;border-radius:2px;background:rgba(255,255,255,.2);overflow:hidden}.bar i{display:block;height:100%;background:#1ed45e;width:0}`;
+      w.document.head.append(st);
+      w.document.title = 'Cove';
+      w.document.body.innerHTML = `<div class="art" id="m-art"></div><div class="r"><div class="t" id="m-t"></div><div class="a" id="m-a"></div><div class="bar"><i id="m-bar"></i></div>
+        <div class="b"><button id="m-prev" aria-label="Previous">${IC.prev(20)}</button><button id="m-play" aria-label="Play"></button><button id="m-next" aria-label="Next">${IC.next(20)}</button></div></div>`;
+      const $m = s => w.document.querySelector(s);
+      $m('#m-prev').onclick = prev; $m('#m-next').onclick = () => next(); $m('#m-play').onclick = togglePlay;
+      w.addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); togglePlay(); } });
+      w.addEventListener('pagehide', () => { this.win = null; $('#btn-mini')?.classList.remove('on'); });
+      $('#btn-mini')?.classList.add('on');
+      this.update();
+    } catch { toast("Couldn't open the mini player"); }
+  },
+  update() {
+    const w = this.win; if (!w) return;
+    const s = current(), $m = q => w.document.querySelector(q);
+    $m('#m-t').textContent = s ? s.title : 'Not Playing';
+    $m('#m-a').textContent = s ? s.artist : '';
+    $m('#m-art').setAttribute('style', s ? mesh(s.album) : '');
+    $m('#m-art').innerHTML = s?.art ? `<img alt="" src="${new URL(artUrl(s.art), location.href).href}">` : '';
+    $m('#m-play').innerHTML = audio.paused ? IC.play(24) : IC.pause(24);
+    $m('#m-play').setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
+  },
