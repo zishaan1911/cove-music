@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 512">
+  <rect width="1024" height="512" rx="48" fill="#fff"/>
+  <g id="icon" transform="translate(140 136) scale(0.46875)">
+    <rect width="512" height="512" rx="114" fill="#000"/>
+    <path d="M128 256c34-96 94-96 128 0s94 96 128 0" fill="none" stroke="#2bd673" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="wordmark">
+    <text x="420" y="312" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="168" font-weight="700" letter-spacing="-7" fill="#000">cove</text>
+  </g>
+</svg>
