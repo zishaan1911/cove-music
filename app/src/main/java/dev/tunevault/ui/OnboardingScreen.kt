@@ -214,3 +214,29 @@ fun OnboardingScreen(onDone: () -> Unit) {
         }
     }
 }
+
+@Composable
+private fun ChipStep(title: String, subtitle: String, options: List<Pair<String, String>>, picked: MutableList<String>) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(8.dp))
+        Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(24.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (value, label) ->
+                val on = value in picked
+                FilterChip(
+                    selected = on,
+                    onClick = { if (on) picked.remove(value) else picked.add(value) },
+                    label = { Text(label, style = MaterialTheme.typography.titleSmall) },
+                    leadingIcon = if (on) { { Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) } } else null,
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                )
+            }
+        }
+    }
+}
