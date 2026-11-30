@@ -149,3 +149,76 @@ class LibraryRepository(context: Context, private val settings: SettingsStore) {
     }
     fun createPlaylist(name: String, firstSong: String? = null): String =
         createPlaylistWith(name, listOfNotNull(firstSong))
+
+    fun createPlaylistWith(name: String, songIds: List<String>): String {
+        val id = UUID.randomUUID().toString()
+        editUser {
+            it.copy(
+                playlists = it.playlists + Playlist(
+                    id = id,
+                    name = name.trim().ifBlank { "My playlist" },
+                    songIds = songIds.distinct(),
+                    createdAt = System.currentTimeMillis(),
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+        }
+        return id
+    }
+
+    fun movePlaylistSong(playlistId: String, from: Int, to: Int) = editPlaylist(playlistId) {
+        if (from !in it.songIds.indices || to !in it.songIds.indices) it
+        else it.copy(songIds = it.songIds.toMutableList().apply { add(to, removeAt(from)) })
+    }
+
+    /** "Made for you" mixes, recomputed when the library or listening history changes. */
+    val mixes: StateFlow<List<Mix>> = combine(songs, user) { s, u -> Recommender.build(s, u) }
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    fun mix(id: String): Mix? = mixes.value.firstOrNull { it.id == id }
+
+    fun addToPlaylist(playlistId: String, songId: String) = editPlaylist(playlistId) {
+        if (songId in it.songIds) it else it.copy(songIds = it.songIds + songId)
+    }
+
+    fun removeFromPlaylist(playlistId: String, songId: String) = editPlaylist(playlistId) {
+        it.copy(songIds = it.songIds - songId)
+    }
+
+    fun renamePlaylist(playlistId: String, name: String) = editPlaylist(playlistId) {
+        it.copy(name = name.trim().ifBlank { it.name })
+    }
+
+    fun deletePlaylist(playlistId: String) = editUser {
+        it.copy(
+            playlists = it.playlists.filter { p -> p.id != playlistId },
+            deletedPlaylists = it.deletedPlaylists + (playlistId to System.currentTimeMillis()),
+        )
+    }
+
+    private fun editPlaylist(id: String, change: (Playlist) -> Playlist) = editUser {
+        it.copy(playlists = it.playlists.map { p -> if (p.id == id) change(p).copy(updatedAt = System.currentTimeMillis()) else p })
+    }
+
+    /** This phone's id in synced play counts and history. */
+    val deviceId: String = context.getSharedPreferences("account", Context.MODE_PRIVATE).let { prefs ->
+        prefs.getString("deviceId", null) ?: ("a" + UUID.randomUUID().toString().take(8)).also { prefs.edit().putString("deviceId", it).apply() }
+    }
+
+    /** Called after any change, so a signed-in phone can sync it. */
+    @Volatile var onChanged: (() -> Unit)? = null
+
+    /** Applies the merged data that came back from a sync (no further sync triggered). */
+    fun replaceUser(u: UserData) {
+        if (demo) return
+        _user.value = u
+        persist(u)
+    }
+
+    private fun persist(snapshot: UserData) {
+        scope.launch {
+            writeLock.withLock {
+                runCatching { userFile.writeText(json.encodeToString(UserData.serializer(), snapshot)) }
+            }
+        }
+    }
