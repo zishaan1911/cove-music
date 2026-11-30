@@ -35,3 +35,41 @@
       <button class="side-new" id="new-playlist">+ New Playlist</button>
       <div id="side-account" class="side-account"></div>
     </nav>
+
+    <main class="main" id="main" tabindex="-1"></main>
+
+    <aside class="panel" id="panel" hidden></aside>
+
+    <footer class="player glass" id="player">
+      <div class="np" id="np-info" role="button" tabindex="0" aria-label="Open Now Playing">
+        <div class="np-art" id="np-art"></div>
+        <div class="np-text">
+          <div class="np-title" id="np-title">Not Playing</div>
+          <div class="np-artist" id="np-artist"></div>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="buttons">
+          <button class="icon dim" id="btn-shuffle" title="Shuffle" aria-label="Shuffle"></button>
+          <button class="icon" id="btn-prev" title="Previous" aria-label="Previous"></button>
+          <button class="play" id="btn-play" title="Play (Space)" aria-label="Play"></button>
+          <button class="icon" id="btn-next" title="Next" aria-label="Next"></button>
+          <button class="icon dim" id="btn-repeat" title="Repeat" aria-label="Repeat"></button>
+        </div>
+        <div class="seek">
+          <span id="t-pos">0:00</span>
+          <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+          <span id="t-dur">0:00</span>
+        </div>
+      </div>
+      <div class="extras">
+        <button class="icon dim" id="np-like" title="Like" aria-label="Like" hidden></button>
+        <button class="icon dim" id="btn-lyrics" title="Lyrics" aria-label="Lyrics"></button>
+        <button class="icon dim" id="btn-queue" title="Up Next" aria-label="Up Next"></button>
+        <button class="icon dim" id="btn-sleep" title="Sleep timer" aria-label="Sleep timer"></button>
+        <button class="icon dim" id="btn-mini" title="Mini player" aria-label="Mini player" hidden></button>
+        <input type="range" id="volume" min="0" max="100" value="80" aria-label="Volume">
+        <button class="icon" id="btn-play-m" aria-label="Play"></button>
+        <button class="icon" id="btn-next-m" aria-label="Next"></button>
+      </div>
+    </footer>
