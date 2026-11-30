@@ -51,6 +51,7 @@ const IC = {
   chart: s => svg('<path d="M5 20V11M12 20V5M19 20v-6"/>', { size: s, sw: 2.4 }),
   eq: s => svg('<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>', { size: s }),
   plus: s => svg('<path d="M12 5v14M5 12h14"/>', { size: s, sw: 2.4 }),
+  together: s => svg('<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c1-3.3 3.4-5 6.5-5s5.5 1.7 6.5 5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.5.1 4.2 1.6 5 4.4"/>', { size: s }),
 };
 
 /** Artwork, or a soft mesh of the album's colours when there's no cover. */
@@ -238,6 +239,8 @@ function recommend() {
 const audio = $('#audio');
 audio.volume = store.get('volume', 0.8);
 const current = () => S.byId.get(S.queue[S.order[S.pos]]);
+// A seek you make (not one the app makes by itself), so a listening session can share it.
+const seekTo = t => { Together.userSeek = Date.now(); audio.currentTime = t; };
 
 function playList(list, start = 0, shuffle = false) {
   if (!list.length) return;
@@ -290,6 +293,7 @@ function next(auto = false) {
     updatePlayButton(); return;
   }
   Listen.autoStarted = auto;
+  Together.kind = auto ? 'auto' : 'user';
   if (auto && S.repeat === 2) { audio.currentTime = 0; audio.play(); return; }
   if (S.pos + 1 >= S.order.length) {
     if (S.repeat === 1) S.pos = 0;
@@ -299,7 +303,7 @@ function next(auto = false) {
 }
 
 function prev() {
-  if (audio.currentTime > 3 || S.pos === 0) { audio.currentTime = 0; return; }
+  if (audio.currentTime > 3 || S.pos === 0) { seekTo(0); return; }
   S.pos--;
   loadCurrent(true);
 }
@@ -341,7 +345,8 @@ function cycleRepeat() {
   saveSession();
 }
 
-function saveSession() {
+function saveSession(quiet = false) {
+  if (!quiet) try { Together.changed(); } catch { /* still starting up */ }
   store.set('session', { queue: S.queue, order: S.order, pos: S.pos, shuffle: S.shuffle, repeat: S.repeat, t: audio.currentTime || 0 });
 }
 function restoreSession() {
@@ -385,12 +390,17 @@ function updateNowPlaying() {
   }
 }
 
-audio.addEventListener('play', updatePlayButton);
+audio.addEventListener('play', () => { updatePlayButton(); Together.changed(); });
+audio.addEventListener('seeked', () => Together.seeked());
 audio.addEventListener('pause', () => { updatePlayButton(); saveSession(); });
 audio.addEventListener('ended', () => next(true));
 // Paused for real (not just switching songs, which plays again at once): the fading song stops too.
 audio.addEventListener('pause', () => setTimeout(() => { if (audio.paused && Listen.tail.on) Listen.stopTail(); }, 0));
-audio.addEventListener('error', () => { if (current()) toast("Couldn't play this song, skipping"); setTimeout(() => next(true), 800); });
+audio.addEventListener('error', () => {
+  // In a listening session one device's hiccup mustn't skip the song for everyone: it catches up at the next song.
+  if (Together.code) { if (current()) toast("Couldn't play this song here"); return; }
+  if (current()) toast("Couldn't play this song, skipping"); setTimeout(() => next(true), 800);
+});
 let lastSave = 0;
 audio.addEventListener('timeupdate', () => {
   const d = audio.duration || current()?.duration || 0;
@@ -400,11 +410,11 @@ audio.addEventListener('timeupdate', () => {
   $('#t-pos').textContent = fmt(audio.currentTime);
   $('#t-dur').textContent = fmt(d);
   if (S.panel === 'lyrics') highlightLyrics();
-  if (Date.now() - lastSave > 5000) { lastSave = Date.now(); saveSession(); }
+  if (Date.now() - lastSave > 5000) { lastSave = Date.now(); saveSession(true); }
 });
 let seeking = false;
 $('#seek').addEventListener('input', () => { seeking = true; const d = audio.duration || 0; $('#t-pos').textContent = fmt(($('#seek').value / 1000) * d); });
-$('#seek').addEventListener('change', () => { const d = audio.duration || 0; if (d) audio.currentTime = ($('#seek').value / 1000) * d; seeking = false; });
+$('#seek').addEventListener('change', () => { const d = audio.duration || 0; if (d) seekTo(($('#seek').value / 1000) * d); seeking = false; });
 $('#volume').value = Math.round(audio.volume * 100);
 $('#volume').addEventListener('input', e => { Listen.base = e.target.value / 100; store.set('volume', Listen.base); fillRange(e.target); });
 fillRange($('#volume'));
@@ -423,6 +433,8 @@ $('#btn-repeat').onclick = cycleRepeat;
 $('#btn-queue').onclick = () => togglePanel('queue');
 $('#btn-lyrics').onclick = () => togglePanel('lyrics');
 $('#btn-sleep').onclick = () => openSleep();
+$('#btn-together').innerHTML = IC.together(20);
+$('#btn-together').onclick = () => Together.open();
 $('#btn-mini').onclick = () => Mini.toggle();
 $('#btn-mini').hidden = !('documentPictureInPicture' in window);
 $('#np-like').onclick = () => { const s = current(); if (s) toggleLike(s.id); };
@@ -435,7 +447,7 @@ if ('mediaSession' in navigator) {
   ms.setActionHandler('pause', () => audio.pause());
   ms.setActionHandler('previoustrack', prev);
   ms.setActionHandler('nexttrack', () => next());
-  try { ms.setActionHandler('seekto', d => { audio.currentTime = d.seekTime; }); } catch { /* older browsers */ }
+  try { ms.setActionHandler('seekto', d => seekTo(d.seekTime)); } catch { /* older browsers */ }
 }
 
 document.addEventListener('keydown', e => {
@@ -444,8 +456,8 @@ document.addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'ArrowRight' && e.ctrlKey) next();
   else if (e.key === 'ArrowLeft' && e.ctrlKey) prev();
-  else if (e.key === 'ArrowRight') audio.currentTime += 5;
-  else if (e.key === 'ArrowLeft') audio.currentTime -= 5;
+  else if (e.key === 'ArrowRight') seekTo(audio.currentTime + 5);
+  else if (e.key === 'ArrowLeft') seekTo(Math.max(0, audio.currentTime - 5));
   else if (e.key === '/') { e.preventDefault(); go('search'); }
 });
 
@@ -1285,7 +1297,7 @@ async function renderPanel() {
     return;
   }
   // lyrics
-  p.onclick = e => { const l = e.target.closest('[data-t]'); if (l) audio.currentTime = +l.dataset.t; };
+  p.onclick = e => { const l = e.target.closest('[data-t]'); if (l) seekTo(+l.dataset.t); };
   if (!s) { p.innerHTML = '<h3>Lyrics</h3><div class="empty">Nothing playing</div>'; return; }
   if (!s.lyrics) { p.innerHTML = `<h3>Lyrics</h3><div class="empty">No lyrics for this song.</div>`; S.lyrics = null; return; }
   p.innerHTML = '<h3>Lyrics</h3><div class="empty">Loading…</div>';
@@ -1344,7 +1356,7 @@ function renderNow() {
     <div class="scrub"><input type="range" id="now-seek" min="0" max="1000" value="0" aria-label="Position"><div class="times"><span id="now-pos">0:00</span><span id="now-left">-0:00</span></div></div>
     <div class="transport"><button id="now-prev" aria-label="Previous">${IC.prev(40)}</button><button id="now-play" aria-label="Play"></button><button id="now-next" aria-label="Next">${IC.next(40)}</button></div>
     <div class="toggles"><button id="now-shuffle" aria-label="Shuffle">${IC.shuffle(22)}</button><button id="now-lyrics" aria-label="Lyrics">${IC.lyrics(22)}</button>
-      <button id="now-queue" aria-label="Up Next">${IC.queue(22)}</button><button id="now-sleep" aria-label="Sleep timer" class="${Listen.sleepActive() ? 'on' : ''}">${IC.moon(22)}</button><button id="now-repeat" aria-label="Repeat">${S.repeat === 2 ? IC.repeat1(22) : IC.repeat(22)}</button></div>
+      <button id="now-queue" aria-label="Up Next">${IC.queue(22)}</button><button id="now-sleep" aria-label="Sleep timer" class="${Listen.sleepActive() ? 'on' : ''}">${IC.moon(22)}</button><button id="now-together" aria-label="Listen together" class="${Together.code ? 'on' : ''}">${IC.together(22)}</button><button id="now-repeat" aria-label="Repeat">${S.repeat === 2 ? IC.repeat1(22) : IC.repeat(22)}</button></div>
   </div>`;
   $('#now-like').onclick = () => toggleLike(s.id);
   $('#now-prev').onclick = prev;
@@ -1354,10 +1366,11 @@ function renderNow() {
   $('#now-repeat').onclick = () => { cycleRepeat(); renderNow(); };
   $('#now-lyrics').onclick = () => { closeNow(); if (S.panel !== 'lyrics') togglePanel('lyrics'); };
   $('#now-sleep').onclick = () => openSleep();
+  $('#now-together').onclick = () => Together.open();
   $('#now-queue').onclick = () => { closeNow(); if (S.panel !== 'queue') togglePanel('queue'); };
   const seek = $('#now-seek');
   seek.oninput = () => { seek.dataset.drag = '1'; fillRange(seek); const d = audio.duration || 0; $('#now-pos').textContent = fmt(seek.value / 1000 * d); };
-  seek.onchange = () => { const d = audio.duration || 0; if (d) audio.currentTime = seek.value / 1000 * d; delete seek.dataset.drag; };
+  seek.onchange = () => { const d = audio.duration || 0; if (d) seekTo(seek.value / 1000 * d); delete seek.dataset.drag; };
   renderNowControls(); updateNowTime();
 }
 function renderNowControls() {
@@ -1438,6 +1451,7 @@ function hero({ kind, title, meta, artId, seed, list, round = false, extra = '',
 function render() {
   const [route, ...rest] = (location.hash.replace(/^#\/?/, '') || 'home').split('/');
   const arg = decodeURIComponent(rest.join('/'));
+  if (route === 'together') { history.replaceState(null, '', location.pathname + '#/home'); setTimeout(() => Together.open(arg), 0); return render(); }
   $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === route));
   const main = $('#main');
   const pages = { home, search, library, album, artist, playlist, mix, liked: likedPage, added, top: topPage, upload, all: allPage, stats: statsPage, requests: requestsPage, people: peoplePage, manage: managePage };
@@ -2126,6 +2140,235 @@ const Account = {
   },
 };
 
+// ---------------------------------------------------------------- listen together
+// Everyone in a session hears the same song at the same moment. The server keeps one shared record (the queue,
+// which song, playing or paused, and where in the song at what time); every device checks in every few seconds,
+// follows changes, and nudges its speed slightly to stay in step. Anyone in the session can play, pause, skip,
+// seek or add songs.
+const Together = {
+  code: '', v: 0, room: null, people: [], offset: 0, rtt: Infinity,
+  sig: '', kind: 'user', userSeek: 0, pending: null, pushT: 0, pushing: false, localAt: 0, timer: 0, blocked: false,
+  get available() { return S.config.mode === 'web' && Boolean(Account.token); },
+  serverNow() { return Date.now() + this.offset; },
+
+  async call(method, body, query = '') {
+    const t0 = Date.now();
+    const r = await fetch('api/together' + query, { method, headers: Account.headers(), body: body ? JSON.stringify(body) : undefined });
+    const t1 = Date.now(), j = await r.json().catch(() => ({}));
+    // The server's clock, estimated from the quickest round trip (slowly forgetting old ones).
+    this.rtt += 20;
+    if (j.now && t1 - t0 <= this.rtt) { this.rtt = t1 - t0; this.offset = j.now - (t0 + t1) / 2; }
+    return { status: r.status, t0, ...j };
+  },
+
+  state() {
+    const order = S.order.map(i => S.queue[i]);
+    const from = Math.max(0, S.pos - 20);
+    return { queue: order.slice(from, from + 500), pos: Math.max(0, S.pos - from), playing: !audio.paused, at: audio.currentTime || 0, repeat: S.repeat };
+  },
+  sigOf() { return `${hash(S.order.map(i => S.queue[i]).join())}|${S.pos}|${!audio.paused}|${S.repeat}`; },
+
+  // Something changed on this device (song, queue, play/pause, repeat): tell the others.
+  changed(kind) {
+    if (!this.code || this.applying) return;
+    if (kind !== 'seek' && this.sigOf() === this.sig) return;
+    kind = kind || this.kind; this.kind = 'user';
+    this.pending = this.pending === 'user' || kind === 'user' || kind === 'seek' ? 'user' : 'auto';
+    this.localAt = Date.now();
+    clearTimeout(this.pushT); this.pushT = setTimeout(() => this.push(), 150);
+  },
+  seeked() {
+    if (this.code && !this.applying && Date.now() - this.userSeek < 1500) { this.userSeek = 0; this.changed('seek'); }
+  },
+  async push(retry = true) {
+    if (this.pushing) { this.pushT = setTimeout(() => this.push(retry), 200); return; }
+    const kind = this.pending || 'user'; this.pending = null; this.pushT = 0;
+    if (!this.code) return;
+    this.pushing = true;
+    try {
+      this.sig = this.sigOf();
+      const r = await this.call('POST', { op: 'set', code: this.code, base: this.v, state: { ...this.state(), auto: kind === 'auto' } });
+      if (r.status === 404) return this.end(true);
+      if (!r.room) return;
+      this.v = r.v;
+      if (r.status === 409) {
+        // Someone else changed it first. A song ending by itself here just follows theirs; a tap of yours wins.
+        if (kind === 'auto' || !retry) this.adopt(r.room);
+        else { this.pending = 'user'; this.pushing = false; return this.push(false); }
+      } else { this.room = r.room; }
+    } catch { /* offline: the next check-in sorts it out */ } finally { this.pushing = false; }
+  },
+
+  async poll() {
+    if (!this.code) return;
+    try {
+      const r = await this.call('GET', null, `?code=${this.code}&have=${this.v}`);
+      if (r.status === 404) return this.end(true);
+      if (r.people) this.setPeople(r.people);
+      // Skip news that left before a change of ours: ours is on its way.
+      const busy = this.pushing || this.pending || r.t0 < this.localAt;
+      if (r.room && r.v > this.v && !busy) { this.v = r.v; this.adopt(r.room); } else if (!busy) this.align();
+    } catch { /* offline */ }
+  },
+  loop() {
+    clearTimeout(this.timer);
+    if (!this.code) return;
+    this.timer = setTimeout(() => this.poll().finally(() => this.loop()), document.visibilityState === 'visible' ? 3000 : 6000);
+  },
+
+  expected(room = this.room) { return room ? (room.playing ? room.at + (this.serverNow() - room.ts) / 1000 : room.at) : 0; },
+  // Keep in step: small gaps close by playing up to 5% faster or slower, big ones jump.
+  align() {
+    const room = this.room, s = current();
+    if (!room || !s || s.id !== room.queue[room.pos] || audio.readyState < 1) return;
+    const want = this.expected(), gap = want - audio.currentTime;
+    if (isFinite(audio.duration) && want > audio.duration - 0.3) return; // about to move on anyway
+    if (!room.playing || audio.paused || Math.abs(gap) > 1.5) {
+      audio.playbackRate = 1;
+      if (Math.abs(gap) > (room.playing ? 0.4 : 0.15)) audio.currentTime = Math.max(0, want);
+    } else {
+      audio.playbackRate = Math.abs(gap) < 0.05 ? 1 : 1 + Math.max(-0.05, Math.min(0.05, gap / 4));
+    }
+  },
+
+  // Follow the session's state.
+  adopt(room) {
+    const prevRoom = this.room; this.room = room;
+    const want = room.queue[room.pos];
+    const loaded = Boolean(want) && audio.src.endsWith(fileUrl(want));
+    this.applying = true;
+    try {
+      // The song changed while ours is in its last seconds: overlap like a normal crossfade instead of cutting it off.
+      const nextId = S.queue[S.order[S.pos + 1]];
+      const nearEnd = !audio.paused && isFinite(audio.duration) && audio.duration - audio.currentTime < Listen.prefs.fade + 2;
+      let crossed = false;
+      if (!loaded && want && nearEnd && Listen.prefs.fade > 0 && nextId === want) { Listen.crossfade(); crossed = true; }
+      S.queue = room.queue.slice(); S.order = S.queue.map((_, i) => i); S.pos = room.queue.length ? room.pos : -1; S.shuffle = false;
+      $('#btn-shuffle').classList.toggle('on', false);
+      if (S.repeat !== room.repeat) { S.repeat = (room.repeat + 2) % 3; cycleRepeat(); }
+      if (want && !loaded && !crossed) {
+        Listen.autoStarted = room.auto;
+        loadCurrent(false);
+        audio.addEventListener('loadedmetadata', () => this.align(), { once: true });
+        if (prevRoom && !room.auto && room.byId !== this.me()) toast(`${room.by || 'Someone'} played ${current()?.title || 'a song'}`);
+      } else if (!want) { audio.pause(); }
+      if (want) {
+        if (room.playing && audio.paused) {
+          if (!loaded && !crossed) recordPlay(want);
+          audio.play().then(() => (this.blocked = false)).catch(() => { this.blocked = true; toast('Tap play to join in'); });
+        }
+        if (!room.playing && !audio.paused) audio.pause();
+        this.align();
+      }
+      updateNowPlaying(); updatePlayButton();
+      if (S.panel === 'queue') renderPanel();
+      this.sig = this.sigOf();
+    } finally { this.applying = false; this.kind = 'user'; }
+  },
+  me() { return this.people.find(p => p.me)?.id; },
+
+  setPeople(list) {
+    const before = new Map(this.people.map(p => [p.id, p]));
+    if (this.people.length) {
+      for (const p of list) if (!before.has(p.id) && !p.me) toast(`${p.name.split(' ')[0]} joined`);
+      for (const p of this.people) if (!list.some(x => x.id === p.id) && !p.me) toast(`${p.name.split(' ')[0]} left`);
+    }
+    this.people = list;
+    this.badge();
+    if ($('#tg-people')) $('#tg-people').innerHTML = this.peopleHtml();
+  },
+  badge() {
+    const b = $('#btn-together'), on = Boolean(this.code);
+    b.classList.toggle('on', on); b.classList.toggle('dim', !on);
+    b.title = on ? `Listening together (${this.people.length})` : 'Listen together';
+    b.dataset.count = on && this.people.length > 1 ? this.people.length : '';
+    $('#now-together')?.classList.toggle('on', on);
+  },
+  peopleHtml() {
+    return this.people.map(p => `<div class="tg-person">${p.picture ? `<img src="${esc(p.picture)}" alt="" referrerpolicy="no-referrer">` : `<span>${esc(p.name[0] || '?')}</span>`}<b>${esc(p.name)}${p.me ? ' (you)' : ''}</b></div>`).join('');
+  },
+  link() { return `${location.origin}${location.pathname}#/together/${this.code}`; },
+
+  begin(code, r) {
+    clearTimeout(this.pushT); this.pending = null; // nothing from before joining gets sent
+    this.code = code; store.set('together', code);
+    this.v = r.v; this.people = []; this.setPeople(r.people || []);
+    this.loop();
+  },
+  async create() {
+    try {
+      const r = await this.call('POST', { op: 'create', state: this.state() });
+      if (!r.code) return toast("Couldn't start a session, try again");
+      this.begin(r.code, r); this.room = r.room; this.sig = this.sigOf();
+      this.open();
+    } catch { toast("Couldn't start a session, try again"); }
+  },
+  async join(code, quiet = false) {
+    code = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!code) return;
+    let joined = false;
+    if (audio.src && audio.paused) audio.play().then(() => { if (!joined) audio.pause(); }).catch(() => {}); // lets later play() calls work on iPhone
+    try {
+      const r = await this.call('GET', null, `?code=${code}&have=0`);
+      if (r.status === 404 || r.status === 400) { if (quiet) this.end(); return toast(quiet ? 'Your listening session ended' : "That session has ended, or the code isn't right"); }
+      if (!r.room) return quiet || toast("Couldn't join, try again");
+      if (this.code && this.code !== code) await this.leave(true);
+      joined = true;
+      this.begin(code, r);
+      this.adopt(r.room);
+      if (!quiet) { $('#modal').hidden = true; toast(`Joined · ${this.people.length} listening`); }
+    } catch { if (!quiet) toast("Couldn't join, try again"); }
+  },
+  async leave(silent = false) {
+    const code = this.code;
+    this.end();
+    if (code) this.call('POST', { op: 'leave', code }).catch(() => {});
+    if (!silent) toast('Left the session. The music carries on here.');
+  },
+  end(gone = false) {
+    this.code = ''; store.set('together', ''); this.room = null; this.people = []; this.v = 0;
+    clearTimeout(this.timer); clearTimeout(this.pushT); this.pending = null;
+    audio.playbackRate = 1;
+    this.badge();
+    if (gone) toast('The listening session ended');
+  },
+  // Back in the session after a reload. Until it has joined, nothing here is sent (this device's old state would win).
+  start() { const code = store.get('together', ''); this.badge(); if (code && this.available) this.join(code, true); else store.set('together', ''); },
+
+  open(code = '') {
+    if (S.config.mode !== 'web') return modal(`<h3>Listen together</h3><p style="color:var(--muted)">Open Cove on the web to listen together with friends.</p><div class="btns"><button class="btn primary" data-close>OK</button></div>`);
+    if (!Account.token) {
+      return modal(`<h3>Listen together</h3><p style="color:var(--muted)">Sign in first, so the people you're listening with can see who's here.</p>
+        <div class="btns"><button class="btn ghost" data-close>Not now</button><button class="btn primary" id="tg-signin">Sign in</button></div>`, m => {
+        $('#tg-signin', m).onclick = () => { m.hidden = true; Account.open(); };
+      });
+    }
+    if (this.code && !code) {
+      return modal(`<h3>Listening together</h3><p style="color:var(--muted);margin:0 0 14px">Everyone hears the same song at the same moment. Anyone here can play, pause, skip or add songs.</p>
+        <div class="tg-code">${esc(this.code)}</div>
+        <div id="tg-people" class="tg-people">${this.peopleHtml()}</div>
+        <div class="btns"><button class="btn ghost" id="tg-leave">Leave</button><button class="btn primary" id="tg-share">Invite</button></div>`, m => {
+        $('#tg-leave', m).onclick = () => { m.hidden = true; this.leave(); };
+        $('#tg-share', m).onclick = async () => {
+          const url = this.link();
+          try { if (navigator.share) return await navigator.share({ title: 'Listen with me on Cove', url }); } catch { return; }
+          try { await navigator.clipboard.writeText(url); toast('Invite link copied'); } catch { toast(url); }
+        };
+      });
+    }
+    modal(`<h3>Listen together</h3><p style="color:var(--muted);margin:0 0 16px">Play the same songs at the same moment as your friends, wherever they are. Anyone in the session can play, pause, skip or add songs.</p>
+      <button class="btn primary tg-wide" id="tg-start">Start a session</button>
+      <div class="tg-or">or join one</div>
+      <div class="tg-join"><input type="text" id="tg-code" placeholder="Code" maxlength="6" autocapitalize="characters" autocomplete="off" spellcheck="false" value="${esc(code)}"><button class="btn ghost" id="tg-go">Join</button></div>
+      <div class="btns"><button class="btn ghost" data-close>Close</button></div>`, m => {
+      $('#tg-start', m).onclick = () => { m.hidden = true; this.create(); };
+      const go = () => this.join($('#tg-code', m).value);
+      $('#tg-go', m).onclick = go;
+      $('#tg-code', m).onkeydown = e => e.key === 'Enter' && go();
+    });
+  },
+};
+
 // ---------------------------------------------------------------- start
 async function start() {
   try { S.config = await (await api('api/config')).json(); } catch (e) { if (e.message === 'locked') return; }
@@ -2151,6 +2394,7 @@ async function start() {
   if (!S.user.onboarded && S.songs.length) showOnboarding();
   if (S.config.canUpload) pollJobs();
   Account.start();
+  Together.start();
   setTimeout(() => { if (!$('.onboard')) Install.show(); }, 4000);
   if (S.config.mode === 'web' && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   // Desktop app: tell the helper the window is still open (it shuts down when the window closes).
