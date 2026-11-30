@@ -474,3 +474,55 @@ fun AddToPlaylistDialog(songId: String, onDismiss: () -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+@Composable
+fun NameDialog(title: String, initial: String, confirm: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = name, onValueChange = { name = it }, singleLine = true,
+                label = { Text("Name") }, modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(name); onDismiss() }) { Text(confirm) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Square card used in horizontal rows on Home and Search. */
+@Composable
+fun MediaCard(
+    title: String,
+    subtitle: String,
+    artPath: String?,
+    seed: String,
+    onClick: () -> Unit,
+    circle: Boolean = false,
+    size: Dp = 148.dp,
+) {
+    Column(
+        Modifier.width(size).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(bottom = 4.dp),
+        horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start,
+    ) {
+        Artwork(
+            artPath, seed, Modifier.size(size),
+            if (circle) CircleShape else RoundedCornerShape(8.dp),
+        )
+        Spacer(Modifier.padding(top = 8.dp))
+        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+val RowSpacing = Arrangement.spacedBy(14.dp)
+
+fun formatTime(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(total / 60, total % 60)
+}
