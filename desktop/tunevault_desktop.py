@@ -502,3 +502,75 @@ class Fetcher:
                     self._fail(item, f"Something went wrong ({type(ex).__name__}). Try again.")
             finally:
                 self.current = ""
+
+    def _check(self, item: dict):
+        if item["id"] in self.cancelled:
+            raise Cancelled()
+
+    def _cleanup(self, rid: str):
+        shutil.rmtree(self.dir / rid, ignore_errors=True)
+        self.items.pop(rid, None)
+
+    def _pause_note(self) -> str:
+        return ("YouTube asked to confirm this computer isn't a bot. Downloads resume at "
+                + time.strftime("%H:%M", time.localtime(self.paused_until)) + ".")
+
+    def _fail(self, item: dict, msg: str):
+        item.update(status="error", error=msg)
+        a = self.settings["fetchFailed"].get(item["id"], [0, 0])
+        self.settings["fetchFailed"][item["id"]] = [a[0] + 1, time.time()]
+        self._save()
+        shutil.rmtree(self.dir / item["id"], ignore_errors=True)
+
+    def _run(self, item: dict, url: str, title: str):
+        out = self.dir / item["id"]
+        item["status"] = "downloading"
+        if self.demo:
+            for i in range(3):
+                time.sleep(0.8)
+                item["found"] = i + 1
+            item.update(status="details", total=3)
+            for i in range(3):
+                time.sleep(0.5)
+                item["enriched"] = i + 1
+            out.mkdir(parents=True, exist_ok=True)
+        else:
+            url = self._resolve(url)
+            if "/artist/" in url:
+                raise FetchProblem("Artist links can't be downloaded. Ask for a song, album or playlist.")
+            summary = self._download(url, out, item)
+            self._check(item)
+            songs = [p for p in out.rglob("*") if p.is_file() and p.suffix.lower() in (".opus", ".mp3", ".m4a", ".ogg", ".flac")]
+            if summary.get("blocked"):
+                item["blocked"] = True
+            if not songs and summary.get("blocked"):
+                raise YouTubeBlocked()
+            if not songs:
+                raise FetchProblem(summary.get("problem") or "None of these songs could be found to download.")
+            item.update(status="details", total=len(songs), missing=summary.get("failed", 0))
+            import tv_drive_upload as up
+            from tv_enrich import enrich_folder, tag_from_spotify
+            tag_from_spotify(out)  # Sunnify's Opus files have no tags; take them from Spotify
+            def progress(e):
+                self._check(item)  # stops here if the request is removed meanwhile
+                item.update(enriched=e["done"])
+            enrich_folder(out, up.find_ffmpeg(), emit=progress)
+        self._check(item)
+        item["status"] = "uploading"
+        done = threading.Event()
+        self.jobs.add(out, title or "Request", on_done=lambda job: (self._uploaded(item, job), done.set()))
+        done.wait()  # one request at a time keeps Drive and the index calm
+
+    def _resolve(self, url: str) -> str:
+        if "spotify.link/" not in url:
+            return url
+        import urllib.request
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                final = r.geturl()
+        except Exception:
+            raise FetchProblem("Couldn't open that spotify.link short link.") from None
+        if "open.spotify.com/" not in final:
+            raise FetchProblem("That short link doesn't lead to a Spotify song, album or playlist.")
+        return final.split("?")[0]
