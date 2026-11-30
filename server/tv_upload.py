@@ -144,3 +144,83 @@ def read_track(path: Path, source: str) -> Track:
 
 
 # ---------------------------------------------------------------- server
+
+def load_config() -> dict:
+    if CONFIG.exists():
+        return json.loads(CONFIG.read_text())
+    return {}
+
+
+def setup() -> dict:
+    print("Set up TuneVault uploads (stored in %s)" % CONFIG)
+    cfg = load_config()
+    server = input(f"Navidrome address [{cfg.get('server', '')}]: ").strip() or cfg.get("server", "")
+    if server and not server.startswith("http"):
+        server = "https://" + server
+    user = input(f"Navidrome username [{cfg.get('user', '')}]: ").strip() or cfg.get("user", "")
+    password = getpass.getpass("Navidrome password (not shown, not saved): ")
+    salt = secrets.token_hex(8)
+    token = hashlib.md5((password + salt).encode()).hexdigest()
+    host = urllib.parse.urlparse(server).hostname
+    key = input(f"SSH key file [{cfg.get('ssh_key', str(Path.home() / '.ssh' / 'tunevault_oracle'))}]: ").strip() \
+        or cfg.get("ssh_key", str(Path.home() / ".ssh" / "tunevault_oracle"))
+    cfg = {"server": server.rstrip("/"), "user": user, "token": token, "salt": salt, "ssh_host": host, "ssh_key": key}
+    api(cfg, "ping")  # fails loudly on a wrong password
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps(cfg, indent=2))
+    print("Signed in OK.\n")
+    return cfg
+
+
+def api(cfg: dict, endpoint: str, **params) -> dict:
+    q = {"u": cfg["user"], "t": cfg["token"], "s": cfg["salt"], "v": "1.16.1", "c": "tv-upload", "f": "json", **params}
+    url = f"{cfg['server']}/rest/{endpoint}?{urllib.parse.urlencode(q)}"
+    with urllib.request.urlopen(url, timeout=60) as r:
+        body = json.load(r)["subsonic-response"]
+    if body.get("status") != "ok":
+        msg = body.get("error", {}).get("message", "request failed")
+        sys.exit(f"Server said: {msg}  (run with --setup to sign in again)")
+    return body
+
+
+def server_library(cfg: dict) -> dict[str, list[tuple[float, str]]]:
+    """key -> [(duration, 'Artist - Title (Album)')] for every song on the server."""
+    lib: dict[str, list[tuple[float, str]]] = {}
+    offset, page = 0, 500
+    while True:
+        songs = api(cfg, "search3", query="", artistCount=0, albumCount=0,
+                    songCount=page, songOffset=offset).get("searchResult3", {}).get("song", [])
+        for s in songs:
+            label = f"{s.get('artist', '?')} - {s.get('title', '?')} ({s.get('album', '?')})"
+            lib.setdefault(song_key(s.get("artist", ""), s.get("title", "")), []).append(
+                (float(s.get("duration", 0) or 0), label))
+        if len(songs) < page:
+            return lib
+        offset += page
+
+
+# ---------------------------------------------------------------- main flow
+
+def collect(source: Path, workdir: Path) -> list[tuple[Path, str]]:
+    """Returns (local file, relative path) for every audio file in a zip or folder."""
+    out = []
+    if source.is_file() and source.suffix.lower() == ".zip":
+        with zipfile.ZipFile(source) as z:
+            for info in z.infolist():
+                name = info.filename
+                if info.is_dir() or "__MACOSX" in name or Path(name).name.startswith("._"):
+                    continue
+                if Path(name).suffix.lower() in AUDIO_EXT:
+                    target = workdir / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with z.open(info) as src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    out.append((target, name))
+    elif source.is_dir():
+        for p in sorted(source.rglob("*")):
+            if p.is_file() and p.suffix.lower() in AUDIO_EXT:
+                out.append((p, str(p.relative_to(source)).replace("\\", "/")))
+    else:
+        sys.exit(f"Not a zip or folder: {source}")
+    return out
+
