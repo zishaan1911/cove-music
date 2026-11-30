@@ -409,3 +409,38 @@ private fun QueueSheet(state: PlayerUiState, onDismiss: () -> Unit) {
         }
     }
 }
+
+/** Sleep timer: pause after a while, or when this song ends. The last 10 seconds fade out. */
+@Composable
+private fun SleepSheet(onDismiss: () -> Unit) {
+    val app = rememberApp()
+    val sleep by app.playback.sleep.collectAsStateWithLifecycle()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(sleep) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Tv.grouped) {
+        Column(Modifier.padding(bottom = 28.dp)) {
+            Text("Sleep Timer", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 20.dp))
+            Text(
+                when {
+                    sleep.endOfSong -> "Pauses when this song ends"
+                    sleep.untilMs > 0 -> "Pauses in " + formatTime((sleep.untilMs - now).coerceAtLeast(0))
+                    else -> "Music fades out and pauses"
+                },
+                style = MaterialTheme.typography.bodySmall, color = Tv.secondary, modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 10.dp),
+            )
+            @Composable
+            fun option(label: String, selected: Boolean, onClick: () -> Unit) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { onClick(); onDismiss() }.padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    if (selected) Icon(Icons.Filled.Check, null, tint = Tv.accent)
+                }
+            }
+            listOf(15, 30, 45, 60).forEach { m -> option("$m minutes", false) { app.playback.sleepIn(m) } }
+            option("End of this song", sleep.endOfSong) { app.playback.sleepAtEndOfSong() }
+            if (sleep.active) option("Turn off timer", false) { app.playback.cancelSleep() }
+        }
+    }
+}
