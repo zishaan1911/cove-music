@@ -465,3 +465,72 @@ def embedded_lyrics(path: Path) -> str:
         pass
     return ""
 
+
+def sidecar_lyrics(source: Path, rel: str) -> str:
+    """A .lrc (or .txt) file with the same name as the song, next to it in the zip/folder."""
+    stem = rel.rsplit(".", 1)[0]
+    candidates = [stem + ".lrc", stem + ".LRC", stem + ".txt"]
+    try:
+        if source.is_file():
+            with zipfile.ZipFile(source) as z:
+                names = set(z.namelist())
+                for c in candidates:
+                    if c in names:
+                        return z.read(c).decode("utf-8", errors="replace")
+        else:
+            for c in candidates:
+                p = source / c
+                if p.exists():
+                    return p.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    return ""
+
+
+def find_lyrics(source: Path, rel: str, audio: Path) -> str:
+    found = audio.with_suffix(".lrc")  # saved next to the song by tv_enrich
+    text = found.read_text(encoding="utf-8", errors="replace") if found.exists() else ""
+    return (sidecar_lyrics(source, rel) or embedded_lyrics(audio) or text).strip()
+
+
+def upload_lyrics(svc, folder_id: str, text: str, song_file_id: str) -> str:
+    data = MediaIoBaseUpload(io.BytesIO(text.encode("utf-8")), mimetype="text/plain", resumable=False)
+    return svc.files().create(body={"name": f"lyrics-{song_file_id}.lrc", "parents": [folder_id]},
+                              media_body=data, fields="id").execute(num_retries=5)["id"]
+
+
+def backfill(svc, folder_id: str, source: Path, tracks: list[Track], by_source: dict, index: dict) -> int:
+    """Fills in details (genre, year, date, lyrics...) for songs already in Drive, without re-uploading them."""
+    by_key: dict[str, list[dict]] = {}
+    for s in index["songs"]:
+        by_key.setdefault(song_key(s["artist"], s["title"]), []).append(s)
+    updated = 0
+    now = int(time.time())
+    for t in tracks:
+        match = next((s for s in by_key.get(t.key, [])
+                      if not s.get("duration") or not t.duration or abs(s["duration"] - t.duration) <= 3), None)
+        if not match:
+            continue
+        changed = False
+        meta = _album_meta(by_source[t.source])
+        for field, value in (("genre", meta.get("genre")), ("year", meta.get("year")),
+                             ("albumArtist", meta.get("albumartist")), ("track", meta.get("track")),
+                             ("disc", meta.get("disc"))):
+            if value and not match.get(field):
+                match[field] = value
+                changed = True
+        if not match.get("added"):
+            match["added"] = now
+            changed = True
+        if not match.get("lyrics"):
+            text = find_lyrics(source, t.source, by_source[t.source])
+            if text:
+                match["lyrics"] = upload_lyrics(svc, folder_id, text, match["id"])
+                match["lyricsLang"] = lyrics_language(text)
+                changed = True
+        updated += changed
+    return updated
+
+
+if __name__ == "__main__":
+    main()
