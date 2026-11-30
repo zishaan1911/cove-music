@@ -1840,3 +1840,80 @@ function showGate() {
   const dark = !matchMedia('(prefers-color-scheme: light)').matches;
   Account.renderButton($('#gate-btn'), { theme: dark ? 'outline' : 'filled_black', width: 320 });
 }
+/** Fills the cover wall with random album covers from the library (images only). */
+async function loadShowcase() {
+  try {
+    const { covers = [] } = await (await fetch('api/showcase?n=24')).json();
+    if (!covers.length) return;
+    $$('#gate .wall-row').forEach((row, r) => {
+      const tiles = $$('.wt', row), half = tiles.length / 2;
+      tiles.forEach((t, i) => {
+        const id = covers[(r * 5 + (i % half) * 2) % covers.length]; // same cover in both copies of a row, so the loop is seamless
+        const img = new Image();
+        img.alt = ''; img.decoding = 'async'; img.loading = 'lazy';
+        img.onload = () => img.classList.add('in');
+        img.src = 'api/cover/' + encodeURIComponent(id);
+        t.append(img);
+      });
+    });
+  } catch { /* keep the colour placeholders */ }
+}
+/** Tell the owner this device opened the app without signing in (device type and rough location only). */
+function hello() {
+  const ua = navigator.userAgent;
+  const platform = /iPhone|iPad|iPod/.test(ua) ? 'iPhone/iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'Other';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /FxiOS|Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  fetch('api/hello', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ device: deviceId(), platform: `${platform} · ${browser}`, app: Install.isStandalone() ? 'installed web app' : 'web' }) }).catch(() => {});
+}
+
+// ---------------------------------------------------------------- accounts: Sign in with Google + sync
+// Likes, playlists, play history and taste follow a signed-in person across web, desktop and Android.
+// The server merges devices: newest like/unlike and playlist edit win, play counts add up per device.
+const Account = {
+  token: store.get('authToken', ''),
+  user: store.get('authUser', null),
+  lastSync: 0,
+  syncing: false,
+  get enabled() { return Boolean(S.config.googleClientId); },
+
+  headers() { return { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' }; },
+
+  toSync() {
+    const u = S.user, now = Date.now();
+    u.likeTs ||= {};
+    u.liked.forEach((id, i) => { if (!(u.likeTs[id] > 0)) u.likeTs[id] = now - i; }); // likes made before signing in
+    if (!u.playsDev) u.playsDev = { [deviceId()]: { ...u.plays } };                    // plays counted before signing in
+    const playlists = {};
+    for (const p of u.playlists) playlists[p.id] = { name: p.name, songIds: p.songIds, createdAt: p.createdAt || 0, updatedAt: p.updatedAt || p.createdAt || 1 };
+    for (const [id, t] of Object.entries(u.deletedPlaylists || {})) if (!playlists[id]) playlists[id] = { deleted: true, updatedAt: t };
+    return {
+      likes: u.likeTs, playlists, plays: u.playsDev,
+      history: u.history.map(e => ({ id: e.id, at: e.at, d: e.d || deviceId() })),
+      taste: { onboarded: u.onboarded, favArtists: u.favArtists, favGenres: u.favGenres, favLanguages: u.favLanguages, updatedAt: u.tasteAt || 0 },
+    };
+  },
+
+  fromSync(d) {
+    const u = S.user;
+    u.likeTs = d.likes || {};
+    u.liked = Object.entries(u.likeTs).filter(([, t]) => t > 0).sort((a, b) => b[1] - a[1]).map(([id]) => id);
+    const pls = Object.entries(d.playlists || {});
+    u.playlists = pls.filter(([, p]) => !p.deleted)
+      .map(([id, p]) => ({ id, name: p.name, songIds: p.songIds || [], createdAt: p.createdAt || 0, updatedAt: p.updatedAt || 0 }))
+      .sort((a, b) => a.createdAt - b.createdAt);
+    u.deletedPlaylists = Object.fromEntries(pls.filter(([, p]) => p.deleted).map(([id, p]) => [id, p.updatedAt]));
+    u.playsDev = d.plays || {};
+    u.plays = {};
+    for (const counts of Object.values(u.playsDev)) for (const [id, n] of Object.entries(counts)) u.plays[id] = (u.plays[id] || 0) + n;
+    u.history = d.history || [];
+    const seen = new Set(); u.recent = [];
+    for (let i = u.history.length - 1; i >= 0 && u.recent.length < 50; i--) {
+      const id = u.history[i].id; if (!seen.has(id)) { seen.add(id); u.recent.push(id); }
+    }
+    const t = d.taste;
+    if (t && t.updatedAt && t.updatedAt >= (u.tasteAt || 0)) {
+      Object.assign(u, { onboarded: Boolean(t.onboarded), favArtists: t.favArtists || [], favGenres: t.favGenres || [], favLanguages: t.favLanguages || [], tasteAt: t.updatedAt });
+    }
+    store.set('user', u); // not saveUser(): that would start another sync
+  },
