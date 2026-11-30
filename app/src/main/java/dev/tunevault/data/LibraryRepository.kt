@@ -70,3 +70,82 @@ class LibraryRepository(context: Context, private val settings: SettingsStore) {
     /** True while showing made-up demo data; nothing is read from or written to the real library. */
     @Volatile var demo = false
         private set
+
+    fun startDemo() {
+        demo = true
+        val s = DemoLibrary.songs()
+        _songs.value = s
+        _user.value = DemoLibrary.user(s)
+        _sync.value = SyncState.Done(s.size)
+        _userLoaded.value = true
+    }
+
+    init {
+        scope.launch {
+            runCatching {
+                if (libraryFile.exists()) {
+                    val loaded = json.decodeFromString(ListSerializer(Song.serializer()), libraryFile.readText())
+                    if (!demo) _songs.value = loaded
+                }
+            }
+            runCatching {
+                if (userFile.exists()) {
+                    val u = json.decodeFromString(UserData.serializer(), userFile.readText())
+                    // People who were listening before onboarding existed don't need it.
+                    if (!demo) _user.value = if (!u.onboarded && u.history.isNotEmpty()) u.copy(onboarded = true) else u
+                }
+            }
+            _userLoaded.value = true
+        }
+    }
+
+    fun refresh() {
+        if (demo || _sync.value is SyncState.Loading) return
+        val cfg = settings.config.value
+        if (!cfg.isConfigured) {
+            _sync.value = SyncState.Error("Connect your music in Settings first.")
+            return
+        }
+        _sync.value = SyncState.Loading
+        scope.launch {
+            _sync.value = try {
+                val (parsed, warning) = MusicSource.loadLibrary(cfg)
+                _songs.value = parsed
+                writeLock.withLock {
+                    libraryFile.writeText(json.encodeToString(ListSerializer(Song.serializer()), parsed))
+                }
+                SyncState.Done(parsed.size, warning)
+            } catch (e: SourceException) {
+                SyncState.Error(e.message ?: "Sync failed.")
+            } catch (e: IOException) {
+                SyncState.Error("Couldn't reach ${cfg.label}. Check your internet connection.")
+            } catch (e: Exception) {
+                SyncState.Error(e.message ?: "Sync failed.")
+            }
+        }
+    }
+
+    // ---- Likes, playlists, history ----
+
+    fun toggleLike(id: String) = editUser {
+        val now = System.currentTimeMillis()
+        if (id in it.liked) it.copy(liked = it.liked - id, likeTs = it.likeTs + (id to -now))
+        else it.copy(liked = listOf(id) + it.liked, likeTs = it.likeTs + (id to now))
+    }
+
+    fun markPlayed(id: String) = editUser {
+        it.copy(
+            recent = (listOf(id) + it.recent.filter { r -> r != id }).take(50),
+            plays = it.plays + (id to (it.plays[id] ?: 0) + 1),
+            playsByDevice = it.playsByDevice + (deviceId to (it.playsByDevice[deviceId].orEmpty().let { m -> m + (id to (m[id] ?: 0) + 1) })),
+            history = (it.history + PlayEvent(id, System.currentTimeMillis() / 1000, deviceId)).takeLast(3000),
+        )
+    }
+
+    fun setOnlineLyrics(enabled: Boolean) = editUser { it.copy(onlineLyrics = enabled) }
+
+    fun finishOnboarding(artists: List<String>, genres: List<String>, languages: List<String>) = editUser {
+        it.copy(onboarded = true, favArtists = artists, favGenres = genres, favLanguages = languages, tasteAt = System.currentTimeMillis())
+    }
+    fun createPlaylist(name: String, firstSong: String? = null): String =
+        createPlaylistWith(name, listOfNotNull(firstSong))
