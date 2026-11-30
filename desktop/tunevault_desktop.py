@@ -164,3 +164,86 @@ class DemoSource:
 
     def library(self, force: bool = False) -> bytes:
         return self.index
+
+    def delete(self, ids: list[str]) -> dict:
+        """Demo only: drops the songs from the in-memory list (they come back next launch)."""
+        data = json.loads(self.index)
+        before = len(data["songs"])
+        data["songs"] = [s for s in data["songs"] if s["id"] not in set(ids)]
+        self.index = json.dumps(data).encode()
+        time.sleep(0.6)
+        return {"removed": before - len(data["songs"]), "binFailed": 0}
+
+    def open(self, file_id: str, range_header: str | None):
+        return _LocalFile(self.dir / Path(file_id).name, range_header)
+
+    def upload(self, sources, emit):
+        emit({"type": "status", "text": "demo", "library": 0})
+        for s in sources:
+            emit({"type": "plan", "name": Path(s).name, "total": 3, "new": 2, "duplicates": 1, "report": False, "lines": []})
+            for i in range(2):
+                time.sleep(1)
+                emit({"type": "progress", "name": Path(s).name, "done": i + 1, "total": 2})
+            emit({"type": "zip_done", "name": Path(s).name, "uploaded": 2, "before_mb": 16, "after_mb": 7})
+        return {}
+
+
+def _hsl(h, s, l) -> str:
+    import colorsys
+    r, g, b = colorsys.hls_to_rgb((h % 360) / 360, l, s)
+    return f"{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
+
+
+class _LocalFile:
+    """Mimics the bits of a requests.Response the server uses, for demo files on disk."""
+
+    def __init__(self, path: Path, range_header: str | None):
+        self.path = path
+        size = path.stat().st_size if path.exists() else 0
+        self.status_code = 200 if path.exists() else 404
+        start, end = 0, size - 1
+        if range_header and range_header.startswith("bytes=") and size:
+            a, _, b = range_header[6:].partition("-")
+            start = int(a) if a else max(0, size - int(b))
+            end = int(b) if a and b else size - 1
+            self.status_code = 206
+        self.start, self.end, self.size = start, end, size
+        kind = "image/jpeg" if path.name.startswith("cover") else "text/plain" if path.name.startswith("lyr") else "audio/ogg"
+        self.headers = {"Content-Type": kind, "Content-Length": str(max(0, end - start + 1)), "Accept-Ranges": "bytes"}
+        if self.status_code == 206:
+            self.headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+    def iter_content(self, chunk_size):
+        with open(self.path, "rb") as f:
+            f.seek(self.start)
+            left = self.end - self.start + 1
+            while left > 0:
+                b = f.read(min(chunk_size, left))
+                if not b:
+                    break
+                left -= len(b)
+                yield b
+
+    def close(self):
+        pass
+
+
+# ---------------------------------------------------------------- upload jobs
+
+def friendly_error(ex: Exception) -> str:
+    """A short message for the window, with no file paths or song names in it."""
+    import socket
+    text = str(ex)
+    if isinstance(ex, (TimeoutError, socket.timeout)) or "timed out" in text.lower():
+        return "Google Drive didn't answer in time. Check your internet and drop the zip again."
+    if isinstance(ex, (ConnectionError, OSError)) and ("connect" in text.lower() or "network" in text.lower() or "resolve" in text.lower()):
+        return "Couldn't reach Google Drive. Check your internet and drop the zip again."
+    if isinstance(ex, zipfile.BadZipFile):
+        return "This zip file is damaged or incomplete. Download it again and retry."
+    if isinstance(ex, SystemExit):
+        return text[:200] or "Upload setup failed."
+    return f"Upload failed ({type(ex).__name__}). Try dropping the zip again."
+
+
+class Jobs:
+    """Uploads run one at a time in the background; the window polls their progress."""
