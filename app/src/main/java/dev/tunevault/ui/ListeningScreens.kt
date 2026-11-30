@@ -303,3 +303,89 @@ private fun EqGraph(gains: List<Float>, modifier: Modifier = Modifier, onChange:
 // ---------------- Listening stats ----------------
 
 private enum class Period(val label: String) { MONTH("This Month"), YEAR("This Year"), ALL("All Time") }
+
+@Composable
+fun StatsScreen() {
+    val app = rememberApp()
+    val user by app.library.user.collectAsStateWithLifecycle()
+    val songMap by app.library.songMap.collectAsStateWithLifecycle()
+    var periodIdx by rememberSaveable { mutableIntStateOf(0) }
+    val period = Period.entries[periodIdx]
+
+    val stats = remember(user.history, songMap, period) { computeStats(user.history.map { it.id to it.at }, songMap, period) }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = LocalBottomInset.current)) {
+        BackTitle("Listening Stats")
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Period.entries.forEachIndexed { i, p ->
+                SegmentedButton(selected = periodIdx == i, onClick = { periodIdx = i }, shape = SegmentedButtonDefaults.itemShape(i, Period.entries.size)) { Text(p.label) }
+            }
+        }
+        if (stats.plays == 0) {
+            Text(
+                "Nothing played ${if (period == Period.ALL) "yet" else period.label.lowercase()}. Stats build up as you listen.",
+                color = Tv.secondary, modifier = Modifier.padding(24.dp),
+            )
+            return@Column
+        }
+        // Headline card
+        Column(
+            Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).mesh(stats.title).padding(20.dp),
+        ) {
+            Text(stats.title, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelLarge)
+            Text("${stats.minutes}", color = androidx.compose.ui.graphics.Color.White, fontSize = 56.sp, fontWeight = FontWeight.Bold, lineHeight = 60.sp)
+            Text("minutes listened", color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "${stats.plays} plays · ${stats.songsHeard} songs · ${stats.artistsHeard} artists",
+                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium,
+            )
+            stats.topArtist?.let {
+                Text("Top artist: $it", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+
+        if (stats.topSongs.isNotEmpty()) {
+            SectionHeader("Top Songs")
+            stats.topSongs.forEachIndexed { i, (song, n) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        SongRow(song, onClick = { app.player.play(stats.topSongs.map { it.first }, i) }, index = i + 1)
+                    }
+                    Text("$n×", color = Tv.secondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 16.dp))
+                }
+            }
+        }
+        if (stats.topArtists.isNotEmpty()) {
+            SectionHeader("Top Artists")
+            RankedBars(stats.topArtists)
+        }
+        if (stats.topGenres.isNotEmpty()) {
+            SectionHeader("Top Genres")
+            RankedBars(stats.topGenres)
+        }
+        SectionHeader("When You Listen")
+        RankedBars(stats.timeOfDay, keepOrder = true)
+    }
+}
+
+/** Label + bar + count rows, bars scaled to the biggest value. */
+@Composable
+private fun RankedBars(rows: List<Pair<String, Int>>, keepOrder: Boolean = false) {
+    val max = rows.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
+    GroupedList(Modifier.padding(horizontal = 20.dp)) {
+        rows.forEachIndexed { i, (label, n) ->
+            if (i > 0) GroupDivider()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!keepOrder) Text("${i + 1}", color = Tv.secondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(24.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Tv.separator.copy(alpha = 0.3f))) {
+                        Box(Modifier.fillMaxWidth(n / max.toFloat()).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Tv.accent))
+                    }
+                }
+                Text("$n", color = Tv.secondary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 12.dp))
+            }
+        }
+    }
+}
