@@ -954,3 +954,63 @@ def make_handler(source, jobs: Jobs, state: dict, as_web: bool = False, fetcher:
 
 
 # ---------------------------------------------------------------- window
+
+def find_edge() -> str | None:
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+        if base:
+            p = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+            if p.exists():
+                return str(p)
+    return shutil.which("msedge")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Cove for Windows")
+    ap.add_argument("--demo", action="store_true", help="use made-up test songs")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--no-window", action="store_true", help="only run the local server (for testing)")
+    ap.add_argument("--as-web", action="store_true", help="pretend to be the web version (for testing)")
+    args = ap.parse_args()
+
+    source = DemoSource() if args.demo else DriveSource()
+    jobs = Jobs(source)
+    fetcher = None if args.as_web else Fetcher(jobs, demo=args.demo)
+    state = {"last_ping": time.time()}
+    handler = make_handler(source, jobs, state, args.as_web, fetcher)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
+    except OSError:
+        # Port taken (e.g. TuneVault already open): fall back to any port; sign-in is then unavailable in this window.
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Cove running at {url}", flush=True)
+
+    if args.no_window:
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            return
+
+    edge = find_edge()
+    profile = HOME / ("edge-demo" if args.demo else "edge-profile")
+    if edge:
+        subprocess.Popen([edge, f"--app={url}", f"--user-data-dir={profile}", "--window-size=1280,820",
+                          "--no-first-run", "--disable-features=msEdgeSidebar"])
+    else:
+        import webbrowser
+        webbrowser.open(url)
+
+    # Stay alive while the window pings us, and until any upload has finished.
+    while True:
+        time.sleep(5)
+        if time.time() - state["last_ping"] > 30 and not jobs.busy:
+            break
+    server.shutdown()
+
+
+if __name__ == "__main__":
+    main()
