@@ -1309,3 +1309,78 @@ function card({ title, sub, artId, seed, to, list, round = false, mix = false })
   const key = list ? 'c' + Math.random().toString(36).slice(2, 9) : null;
   if (key) S.lists.set(key, list);
   const fab = list ? `<button class="fab" data-act="card-play" data-list="${key}" title="Play" aria-label="Play ${esc(title)}">${IC.play(16)}</button>` : '';
+  if (mix) {
+    // Top Picks card: artwork, then a caption strip tinted from the same colours.
+    return `<div class="pick" data-act="go" data-to="${esc(to)}" style="background:${tone(seed)}">
+      <div class="art">${art(artId, seed, `<span class="tag">${esc(title)}</span>`)}</div>${fab}
+      <div class="cap"><b>${esc(title)}</b><span>${esc(sub)}</span></div></div>`;
+  }
+  return `<div class="card${round ? ' round' : ''}" data-act="go" data-to="${esc(to)}">
+    <div class="art">${art(artId, seed)}</div>${fab}
+    <div class="t">${esc(title)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}</div>`;
+}
+const section = (title, body, more) => `<div class="section">${more
+  ? `<a href="#/${more}"><h2>${esc(title)}</h2>${IC.chev(18)}</a>` : `<h2>${esc(title)}</h2>`}</div>${body}`;
+const row = (cards, cls = '') => `<div class="row ${cls}">${cards.join('')}</div>`;
+const pillBtn = (icon, label, act, extra = '') => `<button class="pill-btn" data-act="${act}" ${extra}>${icon}${esc(label)}</button>`;
+const albumCard = a => card({ title: a.title, sub: a.artist, artId: a.art, seed: a.title, to: 'album/' + encodeURIComponent(a.key), list: a.songs });
+const artistCard = a => card({ title: a.name, sub: '', artId: a.art, seed: a.name, to: 'artist/' + encodeURIComponent(a.name), list: a.songs, round: true });
+
+function hero({ kind, title, meta, artId, seed, list, round = false, extra = '', liked: isLiked = false, numbered = false, playlistId = null }) {
+  const key = 'h' + Math.random().toString(36).slice(2, 9); S.lists.set(key, list);
+  const artHtml = isLiked ? `<div class="ph" style="background:linear-gradient(135deg,#1ed45e,#0e7a6b);color:#fff;display:grid;place-items:center">${IC.heart(84)}</div>` : art(artId, seed);
+  return `<div class="hero${round ? ' round' : ''}"><div class="art">${artHtml}</div><div><div class="kind">${esc(kind)}</div>
+    <h1>${esc(title)}</h1><div class="meta">${esc(meta)}</div></div></div>
+    <div class="actions">${list.length ? pillBtn(IC.play(18), 'Play', 'play-list', `data-list="${key}"`) + pillBtn(IC.shuffle(18), 'Shuffle', 'shuffle-list', `data-list="${key}"`) : ''}${extra.replaceAll('{list}', key)}</div>
+    ${list.length ? songRows(list, { numbered, playlistId }) : ''}`;
+}
+
+function render() {
+  const [route, ...rest] = (location.hash.replace(/^#\/?/, '') || 'home').split('/');
+  const arg = decodeURIComponent(rest.join('/'));
+  $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === route));
+  const main = $('#main');
+  const pages = { home, search, library, album, artist, playlist, mix, liked: likedPage, added, top: topPage, upload, all: allPage, stats: statsPage, requests: requestsPage, people: peoplePage, manage: managePage };
+  main.innerHTML = (pages[route] || home)(arg);
+  $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === (route === 'liked' ? 'library' : route)));
+  main.scrollTop = 0;
+  if (route === 'search') { const i = $('#q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+  if (route === 'upload') bindUpload();
+  if (route === 'manage') bindManage();
+  if (route === 'library') Offline.summary();
+}
+
+function home() {
+  if (!S.songs.length) return `<div class="page"><h1>Welcome to Cove</h1><div class="empty" style="padding:0">${S.config.canUpload
+    ? 'Your library is empty. Drop a zip of songs anywhere in this window to upload it.' : 'No songs yet. Ask the library owner to upload some music.'}</div></div>`;
+  const today = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  const recent = S.user.recent.map(id => S.byId.get(id)).filter(Boolean);
+  const newest = newestFirst(S.songs).slice(0, 20), top = mostPlayed(S.songs).slice(0, 20);
+  const songCard = list => s => card({ title: s.title, sub: s.artist, artId: s.art, seed: s.album, to: 'album/' + encodeURIComponent(s.albumKey), list: [s, ...list.filter(x => x !== s)] });
+  return `<div class="page"><div class="home-head"><div><div class="eyebrow">${esc(today)}</div><h1>Listen Now</h1></div><span class="acct-slot">${Account.badgeHtml()}</span></div>
+    <div class="pills">${pillBtn(IC.shuffle(18), 'Shuffle All', 'shuffle-all')}${pillBtn(IC.heart(18), 'Liked Songs', 'go', 'data-to="liked"')}</div>
+    ${S.mixes.length ? section('Top Picks for You', row(S.mixes.map(m => card({ title: m.title, sub: m.subtitle, artId: m.art, seed: m.title, to: 'mix/' + m.id, list: m.songs, mix: true })), 'picks')) : ''}
+    ${recent.length ? section('Recently Played', row(recent.slice(0, 20).map(songCard(recent)))) : ''}
+    ${section('Recently Added', row(newest.map(songCard(newest))), 'added')}
+    ${top.length ? section('Most Played', row(top.map(songCard(top))), 'top') : ''}
+    ${section('Albums', row(S.albums.slice(0, 30).map(albumCard)), 'library/albums')}
+    ${section('Artists', row(S.artists.slice(0, 30).map(artistCard)), 'library/artists')}
+    ${S.config.mode === 'web' ? requestCard() : ''}
+    </div><div class="footnote">${S.songs.length} songs · ${S.albums.length} albums · ${S.artists.length} artists${S.config.canUpload ? ' · drop a zip anywhere to add more' : ''}</div>`;
+}
+
+function search() {
+  const q = store.get('q', '');
+  const t = q.trim().toLowerCase();
+  const hit = x => x.toLowerCase().includes(t);
+  let body;
+  if (!t) body = section('Browse albums', `<div class="grid">${S.albums.map(albumCard).join('')}</div>`);
+  else {
+    const ar = S.artists.filter(a => hit(a.name)), al = S.albums.filter(a => hit(a.title) || hit(a.artist));
+    const so = S.songs.filter(s => hit(s.title) || hit(s.artist) || hit(s.album));
+    body = (ar.length ? section('Artists', row(ar.slice(0, 20).map(artistCard))) : '') + (al.length ? section('Albums', row(al.slice(0, 20).map(albumCard))) : '')
+      + (so.length ? section('Songs', songRows(so.slice(0, 200))) : '') + (!ar.length && !al.length && !so.length ? `<div class="empty">Nothing matches "${esc(q)}"</div>${S.config.mode === 'web' ? requestCard() : ''}` : '');
+  }
+  setTimeout(() => { const i = $('#q'); if (i) i.oninput = () => { store.set('q', i.value); clearTimeout(search.t); search.t = setTimeout(render, 180); }; });
+  return `<div class="page"><h1>Search</h1><input id="q" class="search-box" placeholder="Songs, albums or artists" value="${esc(q)}" autocomplete="off">${body}</div>`;
+}
