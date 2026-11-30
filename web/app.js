@@ -1235,3 +1235,77 @@ function closeNow() { $('#now').hidden = true; $('#now').innerHTML = ''; }
 function renderNow() {
   const s = current(), n = $('#now');
   if (!s || n.hidden) return;
+  const h = hash(s.album || s.title) % 360;
+  n.innerHTML = `<div class="sheet" role="dialog" aria-label="Now Playing" style="background:radial-gradient(90% 55% at 15% 8%,hsl(${(h + 25) % 360} 75% 62% / .55) 0,transparent 70%),radial-gradient(80% 50% at 95% 30%,hsl(${(h + 330) % 360} 75% 55% / .45) 0,transparent 70%),radial-gradient(100% 60% at 50% 100%,hsl(${(h + 250) % 360} 75% 42% / .55) 0,transparent 70%),hsl(${h} 45% 13%)">
+    <button class="grab" data-close-now aria-label="Close Now Playing"></button>
+    <div class="big-art">${art(s.art, s.album)}</div>
+    <div class="info"><div class="tx"><h2>${esc(s.title)}</h2><a href="#/artist/${encodeURIComponent(s.artist)}" data-close-now>${esc(s.artist)}</a></div>
+      <button class="round" id="now-like" aria-label="${liked(s.id) ? 'Unlike' : 'Like'}">${liked(s.id) ? IC.heart(18) : IC.heartO(18)}</button></div>
+    <div class="scrub"><input type="range" id="now-seek" min="0" max="1000" value="0" aria-label="Position"><div class="times"><span id="now-pos">0:00</span><span id="now-left">-0:00</span></div></div>
+    <div class="transport"><button id="now-prev" aria-label="Previous">${IC.prev(40)}</button><button id="now-play" aria-label="Play"></button><button id="now-next" aria-label="Next">${IC.next(40)}</button></div>
+    <div class="toggles"><button id="now-shuffle" aria-label="Shuffle">${IC.shuffle(22)}</button><button id="now-lyrics" aria-label="Lyrics">${IC.lyrics(22)}</button>
+      <button id="now-queue" aria-label="Up Next">${IC.queue(22)}</button><button id="now-sleep" aria-label="Sleep timer" class="${Listen.sleepActive() ? 'on' : ''}">${IC.moon(22)}</button><button id="now-repeat" aria-label="Repeat">${S.repeat === 2 ? IC.repeat1(22) : IC.repeat(22)}</button></div>
+  </div>`;
+  $('#now-like').onclick = () => toggleLike(s.id);
+  $('#now-prev').onclick = prev;
+  $('#now-next').onclick = () => next();
+  $('#now-play').onclick = togglePlay;
+  $('#now-shuffle').onclick = () => { toggleShuffle(); renderNowControls(); };
+  $('#now-repeat').onclick = () => { cycleRepeat(); renderNow(); };
+  $('#now-lyrics').onclick = () => { closeNow(); if (S.panel !== 'lyrics') togglePanel('lyrics'); };
+  $('#now-sleep').onclick = () => openSleep();
+  $('#now-queue').onclick = () => { closeNow(); if (S.panel !== 'queue') togglePanel('queue'); };
+  const seek = $('#now-seek');
+  seek.oninput = () => { seek.dataset.drag = '1'; fillRange(seek); const d = audio.duration || 0; $('#now-pos').textContent = fmt(seek.value / 1000 * d); };
+  seek.onchange = () => { const d = audio.duration || 0; if (d) audio.currentTime = seek.value / 1000 * d; delete seek.dataset.drag; };
+  renderNowControls(); updateNowTime();
+}
+function renderNowControls() {
+  const p = $('#now-play'); if (!p) return;
+  p.innerHTML = audio.paused ? IC.play(56) : IC.pause(56);
+  p.setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
+  $('#now-shuffle').classList.toggle('on', S.shuffle);
+  $('#now-repeat').classList.toggle('on', S.repeat > 0);
+}
+function updateNowTime() {
+  const seek = $('#now-seek'); if (!seek || seek.dataset.drag) return;
+  const d = audio.duration || current()?.duration || 0;
+  seek.value = d ? Math.round(audio.currentTime / d * 1000) : 0; fillRange(seek);
+  $('#now-pos').textContent = fmt(audio.currentTime);
+  $('#now-left').textContent = '-' + fmt(Math.max(0, d - audio.currentTime));
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#now').hidden) closeNow(); });
+
+// ---------------------------------------------------------------- routing & pages
+const go = path => { location.hash = '#/' + path; };
+const actions = {
+  'play-list': el => playList(S.lists.get(el.dataset.list) || [], 0, false),
+  'shuffle-list': el => playList(S.lists.get(el.dataset.list) || [], 0, true),
+  'go': el => go(el.dataset.to),
+  'shuffle-all': () => playList(S.songs, 0, true),
+  'save-list': el => askName('Save as playlist', el.dataset.name || '', 'Save', n => { const p = createPlaylist(n, (S.lists.get(el.dataset.list) || []).map(s => s.id)); go('playlist/' + p.id); toast('Saved to your playlists'); }),
+  'rename-pl': el => { const p = S.user.playlists.find(x => x.id === el.dataset.id); if (p) askName('Rename playlist', p.name, 'Save', n => { p.name = n.trim() || p.name; p.updatedAt = Date.now(); saveUser(); renderSidebar(); render(); }); },
+  'delete-pl': el => {
+    const p = S.user.playlists.find(x => x.id === el.dataset.id); if (!p) return;
+    modal(`<h3>Delete "${esc(p.name)}"?</h3><p style="color:var(--muted)">The playlist is removed from this device. Your songs aren't touched.</p>
+      <div class="btns"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="ok">Delete</button></div>`, m => {
+      $('#ok', m).onclick = () => { m.hidden = true; S.user.playlists = S.user.playlists.filter(x => x !== p); (S.user.deletedPlaylists ||= {})[p.id] = Date.now(); saveUser(); renderSidebar(); go('library'); };
+    });
+  },
+  'card-play': (el, e) => { e.stopPropagation(); const l = S.lists.get(el.dataset.list) || []; playList(l, 0, false); },
+  'chip': el => { store.set(el.dataset.key, el.dataset.val); render(); },
+  'pick-files': () => $('#file-input')?.click(),
+  'retaste': () => showOnboarding(true),
+  'install': (el, e) => { e.preventDefault(); Install.show(true); },
+  'account': () => Account.open(),
+  'send-request': () => sendRequest(),
+  'reload-people': (el, e) => { e.preventDefault(); loadPeople(); },
+  'playback': (el, e) => { e.preventDefault(); openPlaybackSettings(); },
+  'offline': (el, e) => { e.preventDefault(); openOffline(); },
+  'new-playlist': () => $('#new-playlist').click(),
+};
+
+function card({ title, sub, artId, seed, to, list, round = false, mix = false }) {
+  const key = list ? 'c' + Math.random().toString(36).slice(2, 9) : null;
+  if (key) S.lists.set(key, list);
+  const fab = list ? `<button class="fab" data-act="card-play" data-list="${key}" title="Play" aria-label="Play ${esc(title)}">${IC.play(16)}</button>` : '';
