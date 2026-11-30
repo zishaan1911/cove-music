@@ -156,3 +156,79 @@ fun HomeScreen() {
         }
     }
 }
+
+/** A tall mix card: artwork on top, a caption strip tinted from the artwork's colours. */
+@Composable
+private fun TopPickCard(title: String, subtitle: String, artPath: String?, onClick: () -> Unit) {
+    Column(Modifier.width(254.dp).clip(RoundedCornerShape(16.dp)).background(seedTone(title)).clickable(onClick = onClick)) {
+        Box {
+            Artwork(artPath, title, Modifier.fillMaxWidth().height(254.dp), RoundedCornerShape(0.dp))
+            Text(
+                title.uppercase(), color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.align(Alignment.BottomStart).padding(14.dp),
+            )
+        }
+        Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp)) {
+            Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+data class TileData(val key: String, val title: String, val subtitle: String?, val artPath: String?, val seed: String, val onClick: () -> Unit)
+
+@Composable
+fun TileRow(tiles: List<TileData>, size: Dp = 160.dp, circle: Boolean = false) {
+    LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(tiles, key = { it.key }) { t ->
+            Column(
+                Modifier.width(size).clip(RoundedCornerShape(10.dp)).clickable(onClick = t.onClick),
+                horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start,
+            ) {
+                Artwork(t.artPath, t.seed, Modifier.size(size), if (circle) CircleShape else RoundedCornerShape(10.dp))
+                Spacer(Modifier.height(8.dp))
+                Text(t.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (t.subtitle != null) {
+                    Text(t.subtitle, style = MaterialTheme.typography.bodySmall, color = Tv.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/** Grey rounded button with an accent icon (Shuffle All, Liked Songs, Play, Shuffle). */
+@Composable
+fun PillButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(48.dp).clip(RoundedCornerShape(12.dp)).background(Tv.grouped).clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, null, tint = Tv.accent, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = Tv.accent, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+@Composable
+fun InfoCard(title: String, body: String, action: Pair<String, () -> Unit>? = null) {
+    Surface(color = Tv.grouped, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+        Column(Modifier.padding(20.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            Text(body, style = MaterialTheme.typography.bodyMedium, color = Tv.secondary)
+            if (action != null) {
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = action.second) { Text(action.first) }
+            }
+        }
+    }
+}
+
+@Composable
+fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PillButton(Icons.Filled.PlayArrow, "Play", Modifier.weight(1f), onPlay)
+        PillButton(Icons.Filled.Shuffle, "Shuffle", Modifier.weight(1f), onShuffle)
+    }
+}
