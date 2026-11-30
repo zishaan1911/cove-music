@@ -71,3 +71,80 @@ fun Song.toMediaItem(c: SourceConfig): MediaItem {
         )
         .build()
 }
+
+/** The UI's handle on the background player. */
+class PlayerConnection(
+    private val context: Context,
+    private val settings: SettingsStore,
+    private val library: LibraryRepository,
+) {
+    private val _state = MutableStateFlow(PlayerUiState())
+    val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private val scope = MainScope()
+    private var future: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var ticker: Job? = null
+    private val pending = mutableListOf<(MediaController) -> Unit>()
+
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) = sync()
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            mediaItem?.mediaId?.let(library::markPlayed)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            _state.update { it.copy(error = describe(error)) }
+        }
+    }
+
+    fun connect() {
+        if (future != null) return
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val f = MediaController.Builder(context, token).buildAsync()
+        future = f
+        f.addListener({
+            val c = runCatching { f.get() }.getOrNull() ?: return@addListener
+            if (future !== f) { c.release(); return@addListener }
+            controller = c
+            c.addListener(listener)
+            sync()
+            pending.toList().forEach { it(c) }
+            pending.clear()
+        }, ContextCompat.getMainExecutor(context))
+
+        ticker = scope.launch {
+            while (isActive) {
+                controller?.let { c ->
+                    if (c.isPlaying) {
+                        _state.update { it.copy(positionMs = c.currentPosition, durationMs = c.duration.coerceAtLeast(0)) }
+                    }
+                }
+                delay(500)
+            }
+        }
+    }
+
+    fun disconnect() {
+        ticker?.cancel()
+        ticker = null
+        controller?.removeListener(listener)
+        future?.let { MediaController.releaseFuture(it) }
+        future = null
+        controller = null
+    }
+
+    // ---- Demo mode: a pretend "now playing" for design checks; no audio, nothing touches the real player ----
+    @Volatile private var demo = false
+
+    fun startDemo(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        demo = true
+        val s = songs.first()
+        _state.value = PlayerUiState(
+            currentId = s.id, title = s.title, artist = s.artist, album = s.album,
+            isPlaying = true, positionMs = 84_000, durationMs = 221_000,
+            upNext = songs.drop(1).take(8).mapIndexed { i, x -> QueueEntry(i + 1, x.id, x.title, x.artist) },
+        )
+    }
