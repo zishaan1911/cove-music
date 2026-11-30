@@ -274,3 +274,39 @@ fun SettingsScreen() {
                     onCheckedChange = { LyricsRepository.clearMisses(); app.library.setOnlineLyrics(it) },
                 )
             }
+
+            Spacer(Modifier.height(8.dp))
+            if (kind == SourceKind.DRIVE) {
+                Text("How to add songs", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "On your PC, run the Cove uploader on a zip of songs. It shrinks them, skips any you already have, " +
+                        "and puts the rest in Drive. Then pull down on Home to see them. Songs you play are kept on the " +
+                        "phone (up to 1 GB) so replays work offline.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (kind == SourceKind.NAVIDROME) {
+                Text("About your server", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Cove streams from your own Navidrome server. Song names, artists, albums and cover art come from " +
+                        "the files' tags. Songs you play are kept on the phone (up to 1 GB) so replays work offline.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text("How to add songs", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Upload audio files to the repo (MP3, M4A, FLAC, OGG, OPUS or WAV), then pull down on Home to sync. " +
+                        "Folder names become the artist and album; a cover.jpg in an album folder becomes its artwork.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "music/\n  Artist Name/\n    Album Name/\n      cover.jpg\n      01 - First Song.mp3\n  Artist - Single Song.mp3",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+        }
+    }
+}
