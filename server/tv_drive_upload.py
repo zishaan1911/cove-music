@@ -32,6 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # load tv_upload.py from this folder, even under python -P
 from tv_upload import AUDIO_EXT, Track, collect, plan, read_track, song_key  # shared, tested matching logic
 from tv_language import label_all, lyrics_language  # noqa: E402
+from tv_silence import measure as measure_silence  # noqa: E402
 
 try:
     from google.auth.transport.requests import Request
@@ -344,6 +345,10 @@ def upload_sources(sources: list[Path], *, dry_run: bool = False, summary_only: 
                 ext = ".opus" if out.suffix == ".opus" else t.ext
                 fid = upload_file(svc, folder_id, out, safe_name(f"{t.artist} - {t.title}") + ext, mime)
                 lyrics_text = find_lyrics(source, t.source, src)
+                try:  # silence at the ends, skipped by the players so songs follow on with no break
+                    lead, trail = measure_silence(FFMPEG, str(out), t.duration)
+                except Exception:
+                    lead = trail = 0.0
                 index["songs"].append({
                     "id": fid, "title": t.title, "artist": t.artist, "album": t.album or "Unknown album",
                     "albumArtist": meta.get("albumartist", ""), "track": meta.get("track", 0), "disc": meta.get("disc", 0),
@@ -352,6 +357,7 @@ def upload_sources(sources: list[Path], *, dry_run: bool = False, summary_only: 
                     "langTag": meta.get("language", ""),
                     "lyrics": upload_lyrics(svc, folder_id, lyrics_text, fid) if lyrics_text else None,
                     "lyricsLang": lyrics_language(lyrics_text),
+                    "lead": lead, "trail": trail,
                 })
                 library.setdefault(t.key, []).append((t.duration, "just uploaded"))
                 if out != src:
@@ -381,10 +387,13 @@ def main() -> None:
     ap.add_argument("--relabel", action="store_true", help="re-detect song languages in the library (counts only)")
     ap.add_argument("--fix-language", nargs=2, metavar=("FROM", "TO"),
                     help='relabel every song currently detected as FROM to TO, and lock it (e.g. --fix-language Hindi English)')
+    ap.add_argument("--silence", action="store_true", help="measure the silence at both ends of songs that haven't been measured")
     ap.add_argument("--dry-run", action="store_true", help="report only, upload nothing")
     ap.add_argument("--summary-only", action="store_true", help="print counts only; song names go to a report file")
     ap.add_argument("--bitrate", type=int, default=128, help="Opus bitrate in kbps (default 128)")
     args = ap.parse_args()
+    if args.silence:
+        return measure_library()
     if args.relabel or args.fix_language:
         svc = drive_service(); state = load_state(); folder_id = ensure_folder(svc, state)
         index = load_index(svc, state)
@@ -414,6 +423,60 @@ def main() -> None:
     if not args.sources:
         ap.error("give at least one zip or folder")
     upload_sources(args.sources, dry_run=args.dry_run, summary_only=args.summary_only, bitrate=args.bitrate)
+
+
+def measure_library() -> None:
+    """Measures every song not measured yet, reading only the ends of each file from Drive. Results are kept in
+    silence.json as it goes (safe to stop and run again), then written into the library in one quick save."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    global FFMPEG
+    FFMPEG = FFMPEG or find_ffmpeg()
+    svc = drive_service(); state = load_state()
+    creds = svc._http.credentials
+    lock = threading.Lock()
+    cache_file = HOME / "silence.json"
+    done = json.loads(cache_file.read_text()) if cache_file.exists() else {}
+    index = load_index(svc, state)
+    todo = [s for s in index["songs"] if "trail" not in s and s["id"] not in done and s.get("duration")]
+    print(f"Measuring {len(todo)} songs ({len(done)} already measured)...", flush=True)
+    failed = 0
+
+    def token() -> str:
+        with lock:
+            if not creds.valid:
+                creds.refresh(Request())
+            return creds.token
+
+    def one(s: dict) -> None:
+        nonlocal failed
+        url = f"https://www.googleapis.com/drive/v3/files/{s['id']}?alt=media"
+        try:
+            r = measure_silence(FFMPEG, url, float(s["duration"]), headers=f"Authorization: Bearer {token()}\r\n")
+        except Exception:
+            with lock:
+                failed += 1
+            return
+        with lock:
+            done[s["id"]] = r
+            if len(done) % 25 == 0:
+                cache_file.write_text(json.dumps(done))
+                print(f"  {len(done)} measured", flush=True)
+
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(one, todo))
+    cache_file.write_text(json.dumps(done))
+    # Re-read the library just before saving, so songs added meanwhile aren't lost.
+    svc = drive_service(); index = load_index(svc, state)
+    n = 0
+    for s in index["songs"]:
+        if s["id"] in done and "trail" not in s:
+            s["lead"], s["trail"] = done[s["id"]]; n += 1
+    save_index(svc, state, ensure_folder(svc, state), index)
+    songs = index["songs"]
+    trimmed = sum(1 for s in songs if s.get("lead") or s.get("trail"))
+    secs = sum((s.get("lead") or 0) + (s.get("trail") or 0) for s in songs)
+    print(f"Saved {n} songs. {trimmed} of {len(songs)} have silence to skip ({secs / 60:.0f} minutes in all). Couldn't read: {failed}.")
 
 
 def _album_meta(path: Path) -> dict:
