@@ -95,3 +95,74 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 
 private val White70 = Color.White.copy(alpha = 0.7f)
 private val White62 = Color.White.copy(alpha = 0.62f)
+
+/** The sheet's background: the album's colours washed over a deep tone. Text on it is always white. */
+private fun Modifier.wash(seed: String): Modifier = drawBehind {
+    val h = seedHue(seed)
+    drawRect(Color.hsl(h, 0.45f, 0.13f))
+    fun blob(cx: Float, cy: Float, hue: Float, l: Float, a: Float, r: Float) {
+        val c = Offset(size.width * cx, size.height * cy)
+        drawRect(Brush.radialGradient(listOf(Color.hsl(hue % 360f, 0.75f, l).copy(alpha = a), Color.Transparent), c, size.maxDimension * r))
+    }
+    blob(0.15f, 0.08f, h + 25f, 0.62f, 0.55f, 0.55f)
+    blob(0.95f, 0.30f, h + 330f, 0.55f, 0.45f, 0.45f)
+    blob(0.50f, 1.00f, h + 250f, 0.42f, 0.55f, 0.60f)
+}
+
+@Composable
+fun NowPlayingScreen() {
+    val app = rememberApp()
+    val nav = LocalNav.current
+    val state by app.player.state.collectAsStateWithLifecycle()
+    val songMap by app.library.songMap.collectAsStateWithLifecycle()
+    val user by app.library.user.collectAsStateWithLifecycle()
+    val song = state.currentId?.let { songMap[it] }
+    val liked = state.currentId != null && state.currentId in user.liked
+    var showQueue by remember { mutableStateOf(false) }
+    var showSleep by remember { mutableStateOf(false) }
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
+
+    if (state.currentId == null) {
+        Box(Modifier.fillMaxSize().background(Tv.bg), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Nothing playing", color = Tv.secondary)
+                TextButton(onClick = { nav.popBackStack() }) { Text("Close") }
+            }
+        }
+        return
+    }
+    val seed = state.album.ifBlank { state.title }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        // The screen we came from, pushed back and dimmed: shows where the sheet will return to.
+        Box(
+            Modifier.statusBarsPadding().padding(start = 14.dp, end = 14.dp, top = 2.dp).fillMaxWidth().height(80.dp)
+                .clip(RoundedCornerShape(24.dp)).background(Color(0xFF1C1C1E).copy(alpha = 0.6f))
+        )
+        Column(
+            Modifier.fillMaxSize().statusBarsPadding().padding(top = 14.dp)
+                .clip(RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)).wash(seed)
+                .navigationBarsPadding().padding(horizontal = 28.dp),
+        ) {
+            // Grabber: tap (or press back) to lower the sheet.
+            Box(
+                Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp).size(width = 44.dp, height = 22.dp)
+                    .clickable { nav.popBackStack() },
+                contentAlignment = Alignment.TopCenter,
+            ) { Box(Modifier.size(width = 40.dp, height = 5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.4f))) }
+
+            if (showLyrics) {
+                LyricsLayout(song, state, liked, onLike = { state.currentId?.let(app.library::toggleLike) }, onHide = { showLyrics = false }, onQueue = { showQueue = true })
+            } else {
+                PlayerLayout(song, state, liked, seed,
+                    onLike = { state.currentId?.let(app.library::toggleLike) },
+                    onArtist = { nav.navigate(Routes.artist(state.artist)) },
+                    onAlbum = { song?.let { nav.navigate(Routes.album(it.albumKey)) } },
+                    onLyrics = { showLyrics = true }, onQueue = { showQueue = true }, onSleep = { showSleep = true })
+            }
+        }
+    }
+
+    if (showQueue) QueueSheet(state, onDismiss = { showQueue = false })
+    if (showSleep) SleepSheet(onDismiss = { showSleep = false })
+}
