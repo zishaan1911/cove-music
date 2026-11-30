@@ -212,3 +212,18 @@ def label_all(songs: list[dict]) -> None:
                                s.get("langTag", ""), weak=True, lyrics_lang=s.get("lyricsLang", ""))
     fill_gaps(songs)
 
+
+def fill_gaps(songs: list[dict]) -> None:
+    """Songs left unknown take the language most of their album, then their artist, is in."""
+    for field in ("album", "artist"):
+        votes: dict[str, dict[str, int]] = {}
+        for s in songs:
+            if s.get("lang"):
+                v = votes.setdefault(s.get(field, ""), {})
+                v[s["lang"]] = v.get(s["lang"], 0) + 1
+        for s in songs:
+            if not s.get("lang") and s.get(field) and s.get(field) in votes:
+                v = votes[s[field]]
+                best = max(v, key=v.get)
+                if v[best] * 2 > sum(v.values()):  # clear majority only
+                    s["lang"] = best
