@@ -574,3 +574,77 @@ class Fetcher:
         if "open.spotify.com/" not in final:
             raise FetchProblem("That short link doesn't lead to a Spotify song, album or playlist.")
         return final.split("?")[0]
+
+    def _download(self, url: str, out: Path, item: dict) -> dict:
+        exe = find_sunnify()
+        if not exe:
+            raise FetchProblem("Sunnify isn't installed. Put Sunnify-Windows-CLI.exe in your Downloads folder.")
+        out.mkdir(parents=True, exist_ok=True)
+        cmd = [exe, "download", url, "--json", "-o", str(out), "-f", "opus", "-q", "128",
+               "--no-track-numbers", "--artist-first", "--no-title-only"]
+        if YT_COOKIES.is_file():  # signed-in YouTube cookies get past the "confirm you're not a bot" check
+            cmd += ["--cookies", str(YT_COOKIES)]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             text=True, encoding="utf-8", errors="replace", creationflags=flags,
+                             env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+        self.proc = p
+        summary: dict = {}
+        before = _sunnify_temp_dirs()
+        try:
+            log_start = SUNNIFY_LOG.stat().st_size
+        except OSError:
+            log_start = None
+        started = time.time()
+        for line in p.stdout:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            kind = e.get("event")
+            if kind in ("track_done", "track_skipped"):
+                item["found"] += 1
+            elif kind == "run_summary":
+                summary["failed"] = int(e.get("failed") or 0)
+            elif kind == "error":
+                summary["problem"] = {
+                    "invalid_url": "Sunnify couldn't read that link.",
+                    "metadata_fetch_failed": "Couldn't get the song list from Spotify. Try again later.",
+                    "ffmpeg_missing": "Sunnify can't find ffmpeg. Run \"sunnify doctor\".",
+                    "folder_locked": "Another download is using this folder. Try again in a minute.",
+                }.get(e.get("code"), "The download failed. Try again later.")
+            if time.time() - started > 3 * 3600 or item["id"] in self.cancelled:
+                _kill_tree(p)
+                break
+        p.wait()
+        self.proc = None
+        # Sunnify unpacks itself into a temp folder each run; remove any it left behind.
+        for d in _sunnify_temp_dirs() - before:
+            shutil.rmtree(d, ignore_errors=True)
+        # Sunnify only logs the reason a song failed; look for YouTube's bot check in what this run added.
+        if log_start is not None:
+            try:
+                with open(SUNNIFY_LOG, "rb") as f:
+                    f.seek(log_start if SUNNIFY_LOG.stat().st_size >= log_start else 0)
+                    added = f.read().decode("utf-8", errors="replace")
+                summary["blocked"] = "confirm you" in added and "bot" in added
+            except OSError:
+                pass
+        return summary
+
+    def _uploaded(self, item: dict, job: dict):
+        if job.get("status") == "error":
+            item.update(status="error", error=job.get("error") or "The upload failed.")
+            return
+        added, already = int(job.get("uploaded", 0)), int(job.get("duplicates", 0))
+        if item.get("blocked"):  # only part of it downloaded; the rest comes after the pause
+            item.update(added=item.get("added", 0) + added)
+            return
+        item.update(status="done", added=added, already=already, missing=item.get("missing", 0) + int(job.get("failed", 0) or 0))
+        self.settings["fetchFailed"].pop(item["id"], None)
+        self._save()
+        if not self.demo:
+            try:
+                owner_requests("PATCH", {"id": item["id"], "done": True, "added": added})
+            except Exception:
+                item["note"] = "Added, but couldn't mark the request as done. Tick it yourself."
