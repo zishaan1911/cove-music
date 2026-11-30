@@ -72,3 +72,75 @@ def primary_artist(artist: str) -> str:
     a = re.split(r"\s*(?:,|;|/| x | & | and )\s*", a, maxsplit=1, flags=re.I)[0]
     return normalize(a)
 
+
+def song_key(artist: str, title: str) -> str:
+    return f"{primary_artist(artist)}|{normalize(title)}"
+
+
+@dataclass
+class Track:
+    source: str          # path inside the zip / folder
+    artist: str
+    title: str
+    album: str
+    duration: float      # seconds, 0 if unknown
+    bitrate: int         # bits per second, 0 if unknown
+    size: int
+    ext: str
+
+    @property
+    def key(self) -> str:
+        return song_key(self.artist, self.title)
+
+    @property
+    def quality(self) -> tuple:
+        return (self.ext in LOSSLESS, self.bitrate, self.size)
+
+
+def same_length(a: float, b: float) -> bool:
+    return a <= 0 or b <= 0 or abs(a - b) <= DURATION_TOLERANCE
+
+
+# ---------------------------------------------------------------- reading files
+
+def _first(tags, *names) -> str:
+    if not tags:
+        return ""
+    for n in names:
+        v = tags.get(n)
+        if v:
+            return str(v[0] if isinstance(v, list) else v).strip()
+    return ""
+
+
+def read_track(path: Path, source: str) -> Track:
+    artist = title = album = ""
+    duration = 0.0
+    bitrate = 0
+    try:
+        f = mutagen.File(path, easy=True)
+        if f is not None:
+            artist = _first(f.tags, "artist", "albumartist")
+            title = _first(f.tags, "title")
+            album = _first(f.tags, "album")
+            if f.info is not None:
+                duration = float(getattr(f.info, "length", 0) or 0)
+                bitrate = int(getattr(f.info, "bitrate", 0) or 0)
+    except Exception:
+        pass
+    if not title:
+        # Fall back to "Artist - Title" / "01 - Title" file names.
+        stem = re.sub(r"^\d{1,3}\s*[-._)]?\s*", "", Path(source).stem).replace("_", " ")
+        if " - " in stem:
+            a, t = stem.split(" - ", 1)
+            artist = artist or a
+            title = t
+        else:
+            title = stem
+    if not artist:
+        parent = Path(source).parent.name
+        artist = parent or "Unknown artist"
+    return Track(source, artist, title, album, duration, bitrate, path.stat().st_size, path.suffix.lower())
+
+
+# ---------------------------------------------------------------- server
