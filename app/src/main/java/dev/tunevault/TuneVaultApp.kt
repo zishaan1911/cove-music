@@ -78,3 +78,33 @@ class TuneVaultApp : Application(), ImageLoaderFactory {
         DownloadManager(this, databaseProvider, downloadCache, authedHttpFactory, Executors.newFixedThreadPool(3))
             .apply { maxParallelDownloads = 3 }
     }
+
+    override fun onCreate() {
+        super.onCreate()
+        Drive.init(this) // before settings: the default source depends on whether a Drive key is bundled
+        settings = SettingsStore(this)
+        library = LibraryRepository(this, settings)
+        player = PlayerConnection(this, settings, library)
+        downloads = Downloads(this)
+        playback = PlaybackPrefs(this)
+        Account.init(this, library)
+    }
+
+    /** Album art loader that signs Google Drive requests (on Coil's background threads). */
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient {
+            OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    if (Drive.isDriveUrl(req.url.host) && Drive.available) {
+                        chain.proceed(req.newBuilder().header("Authorization", "Bearer ${Drive.tokenBlocking()}").build())
+                    } else {
+                        chain.proceed(req)
+                    }
+                }
+                .build()
+        }
+        .build()
+}
+
+val Context.app: TuneVaultApp get() = applicationContext as TuneVaultApp
