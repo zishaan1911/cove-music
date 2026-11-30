@@ -87,3 +87,91 @@ import dev.tunevault.data.albumKey
 import dev.tunevault.playback.DownloadStatus
 
 val LocalNav = staticCompositionLocalOf<NavHostController> { error("No NavController") }
+
+object Routes {
+    const val HOME = "home"
+    const val SEARCH = "search"
+    const val LIBRARY = "library"
+    const val SETTINGS = "settings"
+    const val NOW_PLAYING = "now_playing"
+    const val ONBOARDING = "onboarding"
+    const val STATS = "stats"
+    const val EQUALIZER = "equalizer"
+    const val LIBRARY_SECTION = "library/{section}"
+    fun librarySection(section: String) = "library/$section"
+    const val COLLECTION = "collection/{type}/{key}"
+    fun album(key: String) = "collection/album/${Uri.encode(key)}"
+    fun artist(name: String) = "collection/artist/${Uri.encode(name)}"
+    fun playlist(id: String) = "collection/playlist/${Uri.encode(id)}"
+    fun mix(id: String) = "collection/mix/${Uri.encode(id)}"
+    const val LIKED = "collection/liked/_"
+    const val ALL = "collection/all/_"
+    const val RECENTLY_ADDED = "collection/added/_"
+    const val MOST_PLAYED = "collection/top/_"
+    const val DOWNLOADED = "collection/downloaded/_"
+}
+
+/** Songs newest first: upload date when known, else upload order. */
+fun List<Song>.newestFirst(): List<Song> = sortedByDescending { it.addedAt }
+
+fun List<Song>.mostPlayed(plays: Map<String, Int>): List<Song> =
+    filter { (plays[it.id] ?: 0) > 0 }.sortedByDescending { plays[it.id] ?: 0 }
+
+@Composable
+fun rememberApp(): TuneVaultApp {
+    val ctx = LocalContext.current
+    return remember(ctx) { ctx.app }
+}
+
+/** Hue (0–360) picked from a name, so the same album always gets the same colours. */
+fun seedHue(seed: String): Float = ((seed.hashCode() and 0x7fffffff) % 360).toFloat()
+
+/** A deep, art-like tone for panels and washes that sit next to an album (caption strips, Now Playing). */
+fun seedTone(seed: String, lightness: Float = 0.16f): Color = Color.hsl(seedHue(seed), 0.42f, lightness)
+
+/** Soft mesh of three colour fields: the stand-in when an album has no cover. */
+fun Modifier.mesh(seed: String): Modifier = drawBehind {
+    val h = seedHue(seed)
+    drawRect(Color.hsl(h, 0.48f, 0.15f))
+    fun blob(cx: Float, cy: Float, hue: Float, s: Float, l: Float, r: Float) {
+        val center = Offset(size.width * cx, size.height * cy)
+        drawRect(Brush.radialGradient(listOf(Color.hsl(hue % 360f, s, l), Color.Transparent), center, size.minDimension * r))
+    }
+    blob(0.22f, 0.18f, h + 25f, 0.9f, 0.68f, 0.75f)
+    blob(0.85f, 0.35f, h + 330f, 0.75f, 0.58f, 0.65f)
+    blob(0.40f, 0.95f, h + 250f, 0.70f, 0.45f, 0.80f)
+}
+
+/** Album art from your library, embedded art, or a generated colour field as fallback. */
+@Composable
+fun Artwork(
+    path: String?,
+    seed: String,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(6.dp),
+    data: Any? = null,
+) {
+    val app = rememberApp()
+    val cfg by app.settings.config.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    Box(modifier.clip(shape).mesh(seed), contentAlignment = Alignment.Center) {
+        val model: Any? = data ?: path?.let { MusicSource.artUrl(cfg, it) }
+        if (model != null) {
+            val header = MusicSource.authHeader(cfg)
+            val request = remember(model, header) {
+                ImageRequest.Builder(ctx).data(model).crossfade(true).apply {
+                    if (model is String && header != null) addHeader("Authorization", header)
+                    // Stable cache key so artwork survives a password/token change.
+                    if (data == null && path != null) {
+                        diskCacheKey("art:$path")
+                        memoryCacheKey("art:$path")
+                    }
+                }.build()
+            }
+            AsyncImage(
+                model = request, contentDescription = null,
+                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
