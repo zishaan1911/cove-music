@@ -190,3 +190,63 @@ private fun AddTile() {
         Icon(Icons.Filled.Add, null, tint = Tv.accent)
     }
 }
+
+@Composable
+private fun ListRow(title: String, subtitle: String?, tint: androidx.compose.ui.graphics.Color = Tv.label, leading: @Composable () -> Unit, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading()
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = tint, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, color = Tv.secondary, style = MaterialTheme.typography.bodySmall)
+        }
+        Icon(Icons.Filled.ChevronRight, null, tint = Tv.tertiary)
+    }
+}
+
+/** Two-column album grid (laid out by hand so it can live inside a scrolling list). */
+@Composable
+fun AlbumGrid(albums: List<Album>, onOpen: (Album) -> Unit) {
+    Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        albums.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                pair.forEach { a ->
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable { onOpen(a) }) {
+                        Artwork(a.artPath, a.title, Modifier.fillMaxWidth().aspectRatio(1f), RoundedCornerShape(10.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text(a.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(a.artist, style = MaterialTheme.typography.bodySmall, color = Tv.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+fun GroupedList(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tv.grouped)) { content() }
+}
+
+@Composable
+fun GroupRow(icon: ImageVector, label: String, count: Int?, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(52.dp).clickable(onClick = onClick).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = Tv.accent, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        if (count != null) Text("$count", style = MaterialTheme.typography.bodyMedium, color = Tv.secondary)
+        Icon(Icons.Filled.ChevronRight, null, tint = Tv.tertiary, modifier = Modifier.padding(start = 4.dp))
+    }
+}
+
+@Composable
+fun GroupDivider() {
+    HorizontalDivider(Modifier.padding(start = 52.dp), thickness = 0.5.dp, color = Tv.separator)
+}
