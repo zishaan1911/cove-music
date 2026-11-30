@@ -91,3 +91,130 @@ def main() -> None:
     stats = collections.Counter()
     art_for_url: dict[str, str] = {}
     spotify_albums: dict[str, dict] = {}
+
+    def cover_id(url: str, tmp: Path) -> str | None:
+        if url in art_for_url:
+            return art_for_url[url]
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=20) as r:
+                data = r.read()
+        except Exception:
+            stats["cover download failed"] += 1
+            return None
+        digest = hashlib.sha1(data).hexdigest()
+        art_id = index["covers"].get(digest)
+        if not art_id:
+            f = tmp / "cover.jpg"
+            f.write_bytes(data)
+            art_id = up.upload_file(svc, folder_id, f, f"cover-{digest[:12]}.jpg", "image/jpeg")
+            index["covers"][digest] = art_id
+        art_for_url[url] = art_id
+        return art_id
+
+    with tempfile.TemporaryDirectory(prefix="tv-covers-") as tmp:
+        tmp = Path(tmp)
+        total = len(from_spotify) + len(missing) + len(shared)
+
+        # 1. Exact details from Spotify for songs that came from Sunnify.
+        for n, s in enumerate(from_spotify, 1):
+            try:
+                e = _spotify_embed("track", spotify_ids[song_key(s.get("artist", ""), s.get("title", ""))])
+                time.sleep(0.3)
+            except Exception:
+                e = {}
+            if not e:
+                stats["spotify lookup failed"] += 1
+                missing.append(s)
+                continue
+            artists = [a["name"] for a in e.get("artists", []) if a.get("name")]
+            rel = e.get("relatedEntityUri") or ""
+            al = {}
+            if rel.startswith("spotify:album:"):
+                aid = rel.split(":")[-1]
+                if aid not in spotify_albums:
+                    try:
+                        spotify_albums[aid] = _spotify_embed("album", aid)
+                        time.sleep(0.3)
+                    except Exception:
+                        spotify_albums[aid] = {}
+                al = spotify_albums[aid]
+            images = sorted((e.get("visualIdentity") or {}).get("image") or [], key=lambda i: i.get("maxWidth") or 0)
+            if args.apply:
+                s["title"] = e.get("name") or s["title"]
+                if artists:
+                    s["artist"] = ", ".join(artists)
+                year = (e.get("releaseDate") or {}).get("isoString", "")[:4]
+                if year.isdigit():
+                    s["year"] = int(year)
+                if al.get("name"):
+                    s["album"] = al["name"]
+                    al_artists = [a["name"] for a in (al.get("artists") or []) if a.get("name")]
+                    s["albumArtist"] = al_artists[0] if al_artists else (artists[0] if artists else "")
+                if images:
+                    big = [i for i in images if (i.get("maxWidth") or 0) >= 300] or images
+                    art = cover_id(big[-1]["url"], tmp)
+                    if art:
+                        s["art"] = art
+            stats["fixed from Spotify"] += 1
+            if no_album(s) and not al.get("name"):
+                missing.append(s)  # iTunes may still know the album
+            if n % 10 == 0:
+                print(f"  checked {n}/{total}", flush=True)
+
+        # 2. iTunes for everything else.
+        for n, s in enumerate(missing + shared, 1):
+            is_missing = not s.get("art") or no_album(s)
+            m = itunes_match(s.get("artist", ""), s.get("title", ""), float(s.get("duration") or 0),
+                             "" if no_album(s) else s.get("album", ""))
+            if not m or not m.get("artworkUrl100"):
+                stats["no match"] += 1
+                continue
+            if args.apply and not s.get("genre") and m.get("primaryGenreName"):
+                s["genre"] = m["primaryGenreName"]
+            if no_album(s) and m.get("collectionName"):
+                if args.apply:
+                    s["album"] = re.sub(r"\s+-\s+(Single|EP)$", "", m["collectionName"]).strip()
+                    s["albumArtist"] = s.get("albumArtist") or m.get("collectionArtistName") or m.get("artistName") or ""
+                    if not s.get("year") and m.get("releaseDate"):
+                        s["year"] = int(m["releaseDate"][:4])
+                stats["album filled"] += 1
+            if s.get("art") and not album_matches(m.get("collectionName", ""), s.get("album", "")):
+                stats["kept (album didn't match)"] += 1
+                continue
+            if args.apply:
+                art = cover_id(m["artworkUrl100"].replace("100x100bb", "600x600bb"), tmp)
+                if not art:
+                    continue
+                s["art"] = art
+            stats["fixed (was missing)" if is_missing else "fixed (was shared)"] += 1
+            if n % 10 == 0:
+                print(f"  checked {len(from_spotify) + n}/{total}", flush=True)
+
+    # 3. Lyrics.
+    if args.lyrics:
+        need = [s for s in songs if not s.get("lyrics")]
+        print(f"  looking up lyrics for {len(need)} songs", flush=True)
+        for n, s in enumerate(need, 1):
+            text = lrclib_lyrics(s.get("artist", ""), s.get("title", ""), "" if no_album(s) else s.get("album", ""),
+                                 float(s.get("duration") or 0))
+            if text:
+                if args.apply:
+                    s["lyrics"] = up.upload_lyrics(svc, folder_id, text, s["id"])
+                    s["lyricsLang"] = up.lyrics_language(text)
+                stats["lyrics added"] += 1
+            if n % 25 == 0:
+                print(f"  lyrics {n}/{len(need)}", flush=True)
+                if args.apply:  # don't lose progress on a long run
+                    up.save_index(svc, state, folder_id, index)
+
+    for k, v in sorted(stats.items()):
+        print(f"{k}: {v}")
+    if args.apply and any(stats.values()):
+        up.save_index(svc, state, folder_id, index)
+        print("Library updated.")
+    elif not args.apply:
+        print("Dry run: nothing changed. Run with --apply to fix.")
+
+
+if __name__ == "__main__":
+    main()
