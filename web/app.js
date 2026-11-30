@@ -1602,3 +1602,73 @@ function confirmDelete() {
 }
 
 async function deleteSongs(ids) {
+  const M = Manage;
+  M.busy = true; renderManageBar();
+  try {
+    const r = await fetch('api/songs/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids }) });
+    const res = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(res.error || 'Couldn\'t delete the songs. Try again.');
+    await loadLibrary();
+    ids.forEach(id => M.sel.delete(id));
+    toast(`Deleted ${res.removed} song${res.removed === 1 ? '' : 's'}` + (res.binFailed ? ` (${res.binFailed} file${res.binFailed > 1 ? 's' : ''} couldn't be moved to the Drive bin)` : ''));
+  } catch (ex) {
+    toast(ex.message);
+  } finally {
+    M.busy = false;
+    if (location.hash.startsWith('#/manage')) render(); else renderSidebar();
+  }
+}
+
+// ---------------------------------------------------------------- sidebar
+function renderSidebar() {
+  $('#side-playlists').innerHTML = S.user.playlists.map(p => `<a href="#/playlist/${esc(p.id)}">${esc(p.name)}</a>`).join('');
+  $$('.desktop-only').forEach(el => (el.hidden = !S.config.canUpload));
+}
+
+// ---------------------------------------------------------------- uploads (desktop app only)
+function upload() {
+  const jobs = S.jobs.slice().reverse();
+  return `<div class="page"><h1>Upload music</h1>
+    <div class="dropzone" id="dropzone" data-act="pick-files"><strong>Drop zips or songs here</strong>or click to choose files.
+      Songs are shrunk to save space, and anything already in your library is skipped.</div>
+    <input type="file" id="file-input" multiple accept=".zip,audio/*,.flac,.opus,.m4a,.lrc" hidden>
+    <div id="jobs">${jobs.map(jobHtml).join('')}</div></div>`;
+}
+function jobHtml(j) {
+  const pct = j.status === 'sending' ? j.sent : j.total_new ? j.done / j.total_new : j.status === 'done' ? 1 : 0;
+  const line = {
+    sending: `Sending to the uploader… ${Math.round((j.sent || 0) * 100)}%`,
+    queued: 'Waiting…', checking: 'Checking for songs you already have…',
+    details: `Adding covers, albums & lyrics ${j.details_done || 0} of ${j.details_total || 0}…`,
+    uploading: `Uploading ${j.done} of ${j.total_new} new songs (${j.duplicates} already in your library)`,
+    done: j.uploaded ? `Done: ${j.uploaded} new songs added${j.duplicates ? `, ${j.duplicates} duplicates skipped` : ''}. ${Math.round(j.before_mb)} MB → ${Math.round(j.after_mb)} MB`
+      : `Nothing new: all ${j.duplicates} songs were already in your library.`,
+    error: 'Failed: ' + (j.error || 'unknown error'),
+  }[j.status] || j.status;
+  const skippedBad = j.failed && j.status !== 'error' ? ` ${j.failed} song${j.failed > 1 ? 's' : ''} couldn't be read and ${j.failed > 1 ? 'were' : 'was'} skipped.` : '';
+  return `<div class="job"><div class="jt"><span>${esc(j.name)}</span><span style="color:var(--muted)">${j.status === 'done' ? '✓' : ''}</span></div>
+    <div class="js">${esc(line + skippedBad)}</div>${j.status === 'done' || j.status === 'error' ? '' : `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>`}</div>`;
+}
+function renderJobs() { const el = $('#jobs'); if (el) el.innerHTML = S.jobs.slice().reverse().map(jobHtml).join(''); }
+
+function bindUpload() {
+  const input = $('#file-input');
+  if (input) input.onchange = () => { sendFiles([...input.files]); input.value = ''; };
+}
+
+function sendFile(file, params, job) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', 'api/upload?' + new URLSearchParams({ name: file.name, ...params }));
+    x.upload.onprogress = e => { if (job && e.lengthComputable) { job.sent = e.loaded / e.total; renderJobs(); } };
+    x.onload = () => (x.status < 300 ? resolve(JSON.parse(x.responseText || '{}')) : reject(new Error(x.responseText || x.status)));
+    x.onerror = () => reject(new Error('connection lost'));
+    x.send(file);
+  });
+}
+
+async function sendFiles(files) {
+  if (!S.config.canUpload || !files.length) return;
+  if (!location.hash.startsWith('#/upload')) go('upload');
+  const zips = files.filter(f => /\.zip$/i.test(f.name));
+  const loose = files.filter(f => !/\.zip$/i.test(f.name));
