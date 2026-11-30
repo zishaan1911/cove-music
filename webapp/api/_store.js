@@ -78,3 +78,70 @@ export const clearAuthCookie = 'tv_auth=; Path=/; Max-Age=0; HttpOnly; Secure; S
 
 /** Listening needs a Google sign-in. Returns the user, or answers 401 and returns null. */
 export async function requireSignIn(req, res) {
+  const user = await sessionUser(req).catch(() => null);
+  if (user) return user;
+  res.setHeader('cache-control', 'no-store');
+  res.status(401).json({ error: 'sign in needed' });
+  return null;
+}
+
+// ---- Google sign-in: check an ID token Google issued for our web client ----
+export async function verifyGoogle(idToken) {
+  const clientId = process.env.GOOGLE_WEB_CLIENT_ID;
+  const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+  if (!r.ok) throw new Error('invalid sign-in');
+  const t = await r.json();
+  const issuerOk = t.iss === 'accounts.google.com' || t.iss === 'https://accounts.google.com';
+  if (!issuerOk || t.aud !== clientId || Number(t.exp) * 1000 < Date.now()) throw new Error('invalid sign-in');
+  if (t.email_verified !== 'true' && t.email_verified !== true) throw new Error('email not verified');
+  return { sub: t.sub, email: t.email, name: t.name || t.email, picture: t.picture || '' };
+}
+
+// ---- merging synced data from several devices ----
+// likes:      { songId: ts }            positive = liked at ts, negative = unliked at |ts|; newest wins
+// playlists:  { id: {name, songIds, createdAt, updatedAt, deleted} }   newest updatedAt wins
+// plays:      { deviceId: { songId: count } }   per device, take the larger count
+// history:    [ {id, at, d} ]           union, newest 3000
+// taste:      { onboarded, favArtists, favGenres, favLanguages, updatedAt }   newest wins
+// prefs:      { onlineLyrics, updatedAt }   newest wins
+export function merge(a = {}, b = {}) {
+  const out = {};
+  out.likes = { ...(a.likes || {}) };
+  for (const [id, ts] of Object.entries(b.likes || {})) {
+    if (!(id in out.likes) || Math.abs(ts) > Math.abs(out.likes[id])) out.likes[id] = ts;
+  }
+  out.playlists = { ...(a.playlists || {}) };
+  for (const [id, p] of Object.entries(b.playlists || {})) {
+    if (!out.playlists[id] || (p.updatedAt || 0) > (out.playlists[id].updatedAt || 0)) out.playlists[id] = p;
+  }
+  out.plays = {};
+  for (const src of [a.plays || {}, b.plays || {}]) {
+    for (const [dev, counts] of Object.entries(src)) {
+      const d = (out.plays[dev] ||= {});
+      for (const [id, n] of Object.entries(counts)) d[id] = Math.max(d[id] || 0, n);
+    }
+  }
+  const seen = new Set();
+  out.history = [...(a.history || []), ...(b.history || [])]
+    .filter(e => { const k = `${e.d}|${e.at}|${e.id}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .sort((x, y) => x.at - y.at).slice(-3000);
+  const newer = (x, y) => ((y?.updatedAt || 0) > (x?.updatedAt || 0) ? y : x) || undefined;
+  out.taste = newer(a.taste, b.taste);
+  out.prefs = newer(a.prefs, b.prefs);
+  return out;
+}
+
+export async function readBody(req) {
+  if (req.body && typeof req.body === 'object') return req.body;
+  if (typeof req.body === 'string') return JSON.parse(req.body || '{}');
+  let s = ''; for await (const c of req) s += c;
+  return s ? JSON.parse(s) : {};
+}
+
+// Library owner (desktop app) check: header x-tv-admin must equal REQUESTS_ADMIN_KEY.
+export function isOwner(req) {
+  const want = process.env.REQUESTS_ADMIN_KEY || '';
+  const got = String(req.headers['x-tv-admin'] || '');
+  if (!want || got.length !== want.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want));
+}
