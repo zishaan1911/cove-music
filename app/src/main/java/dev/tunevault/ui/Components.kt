@@ -245,3 +245,160 @@ fun GlassCapsule(modifier: Modifier = Modifier, content: @Composable () -> Unit)
 
 /** Room left at the bottom of scrolling screens so content can scroll out from under the floating chrome. */
 val LocalBottomInset = staticCompositionLocalOf { 120.dp }
+
+@Composable
+fun SongRow(
+    song: Song,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    index: Int? = null,
+    playlistId: String? = null,
+    /** Optional trailing slot, e.g. a drag handle. */
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val app = rememberApp()
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    val player by app.player.state.collectAsStateWithLifecycle()
+    val user by app.library.user.collectAsStateWithLifecycle()
+    val downloads by app.downloads.status.collectAsStateWithLifecycle()
+    val isCurrent = player.currentId == song.id
+    val liked = song.id in user.liked
+    val dl = downloads[song.id]
+    var menu by remember { mutableStateOf(false) }
+    var pickPlaylist by remember { mutableStateOf(false) }
+
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (index != null) {
+            Text(
+                "$index", modifier = Modifier.width(28.dp),
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        } else {
+            Artwork(song.artPath, song.album, Modifier.size(48.dp), RoundedCornerShape(4.dp))
+            Spacer(Modifier.width(12.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                song.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                when (dl) {
+                    DownloadStatus.DONE -> Icon(
+                        Icons.Filled.DownloadDone, "Downloaded", tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(end = 4.dp).size(14.dp),
+                    )
+                    DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> Icon(
+                        Icons.Filled.Downloading, "Downloading", tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 4.dp).size(14.dp),
+                    )
+                    else -> {}
+                }
+                Text(
+                    if (index != null) song.artist else "${song.artist} · ${song.album}",
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+        if (liked) {
+            Icon(
+                Icons.Filled.Favorite, "Liked", tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 4.dp).size(16.dp),
+            )
+        }
+        Box {
+            IconButton(onClick = { menu = true }) {
+                Icon(Icons.Filled.MoreVert, "More options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text("Play next") },
+                    leadingIcon = { Icon(Icons.Filled.SkipNext, null) },
+                    onClick = {
+                        menu = false; app.player.playNext(song)
+                        Toast.makeText(ctx, "Playing next", Toast.LENGTH_SHORT).show()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Add to queue") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+                    onClick = {
+                        menu = false; app.player.addToQueue(song)
+                        Toast.makeText(ctx, "Added to queue", Toast.LENGTH_SHORT).show()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Play similar") },
+                    leadingIcon = { Icon(Icons.Filled.Radio, null) },
+                    onClick = {
+                        menu = false
+                        app.player.play(Recommender.radio(song, app.library.songs.value, app.library.user.value))
+                        Toast.makeText(ctx, "Playing songs like “${song.title}”", Toast.LENGTH_SHORT).show()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Add to playlist…") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+                    onClick = { menu = false; pickPlaylist = true },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (liked) "Remove from Liked songs" else "Add to Liked songs") },
+                    leadingIcon = { Icon(if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, null) },
+                    onClick = { menu = false; app.library.toggleLike(song.id) },
+                )
+                if (playlistId != null) {
+                    DropdownMenuItem(
+                        text = { Text("Remove from this playlist") },
+                        leadingIcon = { Icon(Icons.Filled.RemoveCircleOutline, null) },
+                        onClick = { menu = false; app.library.removeFromPlaylist(playlistId, song.id) },
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Go to album") },
+                    leadingIcon = { Icon(Icons.Filled.Album, null) },
+                    onClick = { menu = false; nav.navigate(Routes.album(song.albumKey)) },
+                )
+                DropdownMenuItem(
+                    text = { Text("Go to artist") },
+                    leadingIcon = { Icon(Icons.Filled.Person, null) },
+                    onClick = { menu = false; nav.navigate(Routes.artist(song.artist)) },
+                )
+                HorizontalDivider()
+                if (dl == DownloadStatus.DONE) {
+                    DropdownMenuItem(
+                        text = { Text("Remove download") },
+                        leadingIcon = { Icon(Icons.Filled.FileDownloadOff, null) },
+                        onClick = { menu = false; app.downloads.remove(listOf(song)) },
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("Download") },
+                        leadingIcon = { Icon(Icons.Filled.Download, null) },
+                        onClick = {
+                            menu = false; app.downloads.download(listOf(song))
+                            Toast.makeText(ctx, "Downloading", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+            }
+        }
+        trailing?.invoke()
+    }
+
+    if (pickPlaylist) {
+        AddToPlaylistDialog(songId = song.id, onDismiss = { pickPlaylist = false })
+    }
+}
