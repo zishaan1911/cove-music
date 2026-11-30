@@ -219,3 +219,73 @@ function playList(list, start = 0, shuffle = false) {
 }
 
 function buildOrder(first) {
+  const rest = S.queue.map((_, i) => i).filter(i => i !== first);
+  S.order = [first, ...(S.shuffle ? shuffled(rest) : rest)];
+}
+
+function loadCurrent(autoplay, startAt = 0) {
+  const s = current();
+  if (!s) return;
+  audio.src = fileUrl(s.id);
+  if (startAt) audio.addEventListener('loadedmetadata', () => { audio.currentTime = startAt; }, { once: true });
+  if (autoplay) {
+    audio.play().catch(() => {});
+    recordPlay(s.id);
+  }
+  updateNowPlaying();
+  saveSession();
+  if (S.panel === 'lyrics') renderPanel();
+}
+
+function recordPlay(id) {
+  const u = S.user;
+  u.plays[id] = (u.plays[id] || 0) + 1;
+  const mine = ((u.playsDev ||= {})[deviceId()] ||= {});
+  mine[id] = (mine[id] || 0) + 1;
+  u.history.push({ id, at: Math.floor(Date.now() / 1000), d: deviceId() });
+  if (u.history.length > 3000) u.history = u.history.slice(-3000);
+  u.recent = [id, ...u.recent.filter(r => r !== id)].slice(0, 50);
+  saveUser();
+}
+
+function next(auto = false) {
+  if (!S.queue.length) return;
+  if (auto && Listen.sleep.endOfSong) {
+    // Sleep timer "end of song": stop here, ready to carry on with the next song later.
+    Listen.cancelSleep(); toast('Sleep timer: paused');
+    if (S.pos + 1 < S.order.length) { S.pos++; loadCurrent(false); } else { audio.currentTime = 0; }
+    updatePlayButton(); return;
+  }
+  Listen.autoStarted = auto;
+  if (auto && S.repeat === 2) { audio.currentTime = 0; audio.play(); return; }
+  if (S.pos + 1 >= S.order.length) {
+    if (S.repeat === 1) S.pos = 0;
+    else { audio.pause(); audio.currentTime = 0; updatePlayButton(); return; }
+  } else S.pos++;
+  loadCurrent(true);
+}
+
+function prev() {
+  if (audio.currentTime > 3 || S.pos === 0) { audio.currentTime = 0; return; }
+  S.pos--;
+  loadCurrent(true);
+}
+
+function togglePlay() {
+  if (!current()) { if (S.songs.length) playList(S.songs, 0, true); return; }
+  if (audio.paused) audio.play().catch(() => {}); else audio.pause();
+}
+
+function playNext(song) {
+  if (!S.queue.length) return playList([song]);
+  S.queue.push(song.id); S.order.splice(S.pos + 1, 0, S.queue.length - 1); saveSession(); toast('Playing next');
+  if (S.panel === 'queue') renderPanel();
+}
+function addToQueue(song) {
+  if (!S.queue.length) return playList([song]);
+  S.queue.push(song.id); S.order.push(S.queue.length - 1); saveSession(); toast('Added to queue');
+  if (S.panel === 'queue') renderPanel();
+}
+
+function toggleShuffle() {
+  S.shuffle = !S.shuffle;
