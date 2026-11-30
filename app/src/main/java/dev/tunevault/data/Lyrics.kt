@@ -81,3 +81,26 @@ object LyricsRepository {
         else text.lines().filterNot { it.trim().matches(Regex("""\[[a-z]+:.*]""")) }.joinToString("\n").trim()
         return Lyrics(lines, plain, source)
     }
+
+    private fun fetchOnline(song: Song): String? {
+        val params = buildString {
+            append("artist_name=").append(Uri.encode(song.artist))
+            append("&track_name=").append(Uri.encode(song.title))
+            if (song.album.isNotBlank() && !song.album.startsWith("Unknown")) append("&album_name=").append(Uri.encode(song.album))
+            if (song.durationSec > 0) append("&duration=").append(song.durationSec.toInt())
+        }
+        val conn = URL("https://lrclib.net/api/get?$params").openConnection() as HttpURLConnection
+        return try {
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 15_000
+            conn.setRequestProperty("User-Agent", "TuneVault (personal music player)")
+            if (conn.responseCode != 200) return null
+            val r = json.decodeFromString(LrcLib.serializer(), conn.inputStream.bufferedReader().use { it.readText() })
+            r.syncedLyrics?.takeIf { it.isNotBlank() } ?: r.plainLyrics
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun sha1(s: String) = MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+}
