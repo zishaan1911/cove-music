@@ -166,3 +166,84 @@ fun NowPlayingScreen() {
     if (showQueue) QueueSheet(state, onDismiss = { showQueue = false })
     if (showSleep) SleepSheet(onDismiss = { showSleep = false })
 }
+
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.PlayerLayout(
+    song: Song?, state: PlayerUiState, liked: Boolean, seed: String,
+    onLike: () -> Unit, onArtist: () -> Unit, onAlbum: () -> Unit, onLyrics: () -> Unit, onQueue: () -> Unit, onSleep: () -> Unit,
+) {
+    val app = rememberApp()
+    val sleep by app.playback.sleep.collectAsStateWithLifecycle()
+    Spacer(Modifier.weight(0.5f))
+    Artwork(
+        path = song?.artPath, seed = seed,
+        modifier = Modifier.fillMaxWidth().aspectRatio(1f).shadow(30.dp, RoundedCornerShape(14.dp), spotColor = Color.Black).clickable(onClick = onAlbum),
+        shape = RoundedCornerShape(14.dp),
+        data = if (song?.artPath == null) state.artData else null,
+    )
+    Spacer(Modifier.weight(0.6f))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(state.title, color = Color.White, style = MaterialTheme.typography.headlineSmall, maxLines = 1, modifier = Modifier.basicMarquee())
+            Text(
+                state.artist, color = White70, fontSize = 20.sp, lineHeight = 26.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clickable(onClick = onArtist),
+            )
+        }
+        RoundGlyph(if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (liked) "Unlike" else "Like", onLike)
+    }
+    Spacer(Modifier.height(24.dp))
+    ScrubBar(state) { app.player.seekTo(it) }
+    Spacer(Modifier.height(18.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        BigGlyph(Icons.Filled.SkipPrevious, "Previous", 44.dp) { app.player.previous() }
+        Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
+            if (state.isBuffering) CircularProgressIndicator(Modifier.size(40.dp), color = Color.White, strokeWidth = 3.dp)
+            else BigGlyph(if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (state.isPlaying) "Pause" else "Play", 60.dp) { app.player.togglePlay() }
+        }
+        BigGlyph(Icons.Filled.SkipNext, "Next", 44.dp) { app.player.next() }
+    }
+    state.error?.let { Text(it, color = Color(0xFFFFB4AB), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) }
+    Spacer(Modifier.weight(0.5f))
+    Row(Modifier.fillMaxWidth().padding(bottom = 18.dp), horizontalArrangement = Arrangement.SpaceAround) {
+        ToggleGlyph(Icons.Filled.Shuffle, if (state.shuffle) "Shuffle on" else "Shuffle off", state.shuffle) { app.player.toggleShuffle() }
+        ToggleGlyph(Icons.Filled.Lyrics, "Lyrics", false, onLyrics)
+        ToggleGlyph(Icons.AutoMirrored.Filled.QueueMusic, "Up Next", false, onQueue)
+        ToggleGlyph(Icons.Filled.Bedtime, if (sleep.active) "Sleep timer on" else "Sleep timer", sleep.active, onSleep)
+        ToggleGlyph(
+            if (state.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+            when (state.repeatMode) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat off" },
+            state.repeatMode != Player.REPEAT_MODE_OFF,
+        ) { app.player.cycleRepeat() }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.LyricsLayout(
+    song: Song?, state: PlayerUiState, liked: Boolean, onLike: () -> Unit, onHide: () -> Unit, onQueue: () -> Unit,
+) {
+    val app = rememberApp()
+    Row(Modifier.padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Artwork(song?.artPath, state.album.ifBlank { state.title }, Modifier.size(52.dp), RoundedCornerShape(8.dp),
+            data = if (song?.artPath == null) state.artData else null)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(state.title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(state.artist, color = White70, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        RoundGlyph(if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (liked) "Unlike" else "Like", onLike)
+    }
+    LyricsBody(song, Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp))
+    ScrubBar(state, slim = true) { app.player.seekTo(it) }
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        ToggleGlyph(Icons.Filled.Lyrics, "Hide lyrics", true, onHide)
+        Spacer(Modifier.weight(1f))
+        BigGlyph(Icons.Filled.SkipPrevious, "Previous", 32.dp) { app.player.previous() }
+        Spacer(Modifier.width(18.dp))
+        BigGlyph(if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (state.isPlaying) "Pause" else "Play", 44.dp) { app.player.togglePlay() }
+        Spacer(Modifier.width(18.dp))
+        BigGlyph(Icons.Filled.SkipNext, "Next", 32.dp) { app.player.next() }
+        Spacer(Modifier.weight(1f))
+        ToggleGlyph(Icons.AutoMirrored.Filled.QueueMusic, "Up Next", false, onQueue)
+    }
+}
