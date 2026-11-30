@@ -2,4 +2,8 @@
     <string name="app_name">Cove</string>
     <string name="downloads_channel">Downloads</string>
     <string name="widget_description">Now playing, with play/pause and skip</string>
+    <string name="widget_vinyl_description">The song playing now, as a record. Tap it to play or pause</string>
+    <string name="widget_sod_description">A song you love that you haven\'t heard lately, new every day</string>
+    <string name="widget_stats_description">Minutes listened this week, your streak and top artist</string>
+    <string name="widget_surprise_description">One tap plays a random mix</string>
 </resources>
