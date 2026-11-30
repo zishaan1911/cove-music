@@ -196,3 +196,19 @@ object Recommender {
 
         return mixes
     }
+
+    /** Alternates two lists so a mix mixes known songs with new ones, avoiding the same artist twice in a row. */
+    private fun interleave(a: List<Song>, b: List<Song>): List<Song> {
+        val out = mutableListOf<Song>()
+        val qa = ArrayDeque(a)
+        val qb = ArrayDeque(b)
+        var turn = 0
+        while (qa.isNotEmpty() || qb.isNotEmpty()) {
+            val q = if ((turn++ % 2 == 0 && qa.isNotEmpty()) || qb.isEmpty()) qa else qb
+            val pick = q.firstOrNull { it.artist != out.lastOrNull()?.artist } ?: q.first()
+            q.remove(pick)
+            out += pick
+        }
+        return out
+    }
+}
