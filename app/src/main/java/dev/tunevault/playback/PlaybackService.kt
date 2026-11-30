@@ -60,8 +60,9 @@ class PlaybackService : MediaSessionService() {
             .setUpstreamDataSourceFactory(streamed)
             .setCacheWriteDataSinkFactory(null)
 
+        mediaSources = DefaultMediaSourceFactory(this).setDataSourceFactory(cached)
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(cached))
+            .setMediaSourceFactory(mediaSources)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -109,10 +110,13 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                autoStarted = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                autoStarted = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || crossing
+                if (!crossing) stopTail() // you skipped or picked a song: the fading one stops now
+                crossing = false
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) stopTail() // paused (by you, a call, unplugged headphones...): both songs stop
                 // "End of song" sleep timer did its job.
                 if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                     player.pauseAtEndOfMediaItems = false
@@ -120,7 +124,10 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
-            override fun onAudioSessionIdChanged(audioSessionId: Int) = applyEq(audioSessionId, app.playback.settings.value)
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                applyEq(audioSessionId, app.playback.settings.value)
+                tail?.setAudioSessionId(audioSessionId) // the fading song shares the equalizer and booster
+            }
         })
 
         // Sleep timer "end of song" maps straight onto the player.
@@ -145,15 +152,25 @@ class PlaybackService : MediaSessionService() {
         var vol = 1f
         val fadeMs = prefs.settings.value.fadeSeconds * 1000L
         val dur = player.duration
+        val hasNext = player.hasNextMediaItem() && player.repeatMode != Player.REPEAT_MODE_ONE
+        // Songs overlap unless there's nothing to overlap with, the song repeats, or the sleep timer stops here.
+        val canCross = fadeMs > 0 && hasNext && !player.pauseAtEndOfMediaItems && player.isPlaying
         if (fadeMs > 0 && dur != C.TIME_UNSET && dur > fadeMs * 3) {
             val pos = player.currentPosition
             // Fade in only when the song started by itself (not after you skip or seek mid-song).
             val fadeIn = if (autoStarted) (pos.toFloat() / fadeMs) else 1f
-            val hasNext = player.hasNextMediaItem() || player.repeatMode != Player.REPEAT_MODE_OFF
-            val fadeOut = if (hasNext) ((dur - pos).toFloat() / fadeMs) else 1f
+            val oldStyle = !canCross && (player.hasNextMediaItem() || player.repeatMode != Player.REPEAT_MODE_OFF)
+            val fadeOut = if (oldStyle) ((dur - pos).toFloat() / fadeMs) else 1f
             vol = minOf(1f, fadeIn, fadeOut).coerceIn(0f, 1f)
             if (pos > fadeMs) autoStarted = false
+            if (canCross && tail?.isPlaying != true) {
+                val left = dur - pos
+                val id = player.currentMediaItem?.mediaId
+                if (left <= fadeMs + 2000 && id != null && tailReadyFor != id) prepareTail(player, dur - fadeMs)
+                if (left <= fadeMs) crossfade(player, dur)
+            }
         }
+        var sleepVol = 1f
         val sleep = prefs.sleep.value
         if (sleep.untilMs > 0) {
             val left = sleep.untilMs - System.currentTimeMillis()
@@ -161,10 +178,59 @@ class PlaybackService : MediaSessionService() {
                 player.pause()
                 prefs.cancelSleep()
             } else if (left < 10_000) {
-                vol = minOf(vol, left / 10_000f)
+                sleepVol = left / 10_000f
             }
         }
+        vol = minOf(vol, sleepVol)
         if (player.volume != vol) player.volume = vol
+        tail?.let { t ->
+            if (t.isPlaying) {
+                t.volume = (((tailEnd - t.currentPosition).toFloat() / fadeMs.coerceAtLeast(1)).coerceIn(0f, 1f)) * sleepVol
+            } else if (tailReadyFor == null || t.playbackState == Player.STATE_ENDED) {
+                stopTail()
+            }
+        }
+    }
+
+    // ---- Crossfade: near the end of a song a second player carries on with it, fading out, while the
+    // main player (the one the notification and lock screen follow) moves on and fades the next song in.
+    private lateinit var mediaSources: DefaultMediaSourceFactory
+    private var tail: ExoPlayer? = null
+    private var tailReadyFor: String? = null
+    private var tailEnd = 0L
+    /** Set just before our own move to the next song, so that move doesn't stop the fading one. */
+    private var crossing = false
+
+    /** Loads the end of this song a moment early so the overlap starts cleanly. */
+    private fun prepareTail(player: ExoPlayer, at: Long) {
+        val item = player.currentMediaItem ?: return
+        val t = tail ?: ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSources)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
+            .build().also { tail = it }
+        t.setAudioSessionId(player.audioSessionId)
+        t.setMediaItem(item)
+        t.playWhenReady = false
+        t.prepare()
+        t.seekTo(at.coerceAtLeast(0))
+        tailReadyFor = item.mediaId
+    }
+
+    private fun crossfade(player: ExoPlayer, dur: Long) {
+        val id = player.currentMediaItem?.mediaId ?: return
+        if (tailReadyFor != id) prepareTail(player, player.currentPosition)
+        val t = tail ?: return
+        t.seekTo(player.currentPosition)
+        t.volume = player.volume
+        t.play()
+        tailEnd = dur
+        crossing = true
+        player.seekToNextMediaItem()
+    }
+
+    private fun stopTail() {
+        tail?.let { if (it.playWhenReady || it.isPlaying) it.pause() }
+        tailReadyFor = null
     }
 
     /** True from an automatic move to the next song until its fade-in finishes. */
@@ -296,6 +362,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         scope.cancel()
+        try { tail?.release() } catch (_: Throwable) {}
+        tail = null
         releaseFx()
         session?.player?.let { NowPlayingWidget.update(this, it.mediaMetadata.title?.toString(), it.mediaMetadata.artist?.toString(), false, widgetArt) }
         session?.run {
