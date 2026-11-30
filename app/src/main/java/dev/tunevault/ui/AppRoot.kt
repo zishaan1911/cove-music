@@ -178,3 +178,115 @@ fun AppRoot() {
         }
     }
 }
+
+@Composable
+private fun TabBar(route: String?, onSelect: (String) -> Unit) {
+    GlassCapsule(Modifier.fillMaxWidth().height(64.dp)) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            tabs.forEach { tab ->
+                val selected = route == tab.route || (tab.route == Routes.LIBRARY && route?.startsWith("library/") == true)
+                Column(
+                    Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(26.dp))
+                        .background(if (selected) Tv.selection else Tv.selection.copy(alpha = 0f))
+                        .clickable { onSelect(tab.route) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    val tint = if (selected) Tv.accent else Tv.secondary
+                    Icon(if (selected) tab.selectedIcon else tab.icon, null, tint = tint, modifier = Modifier.size(24.dp))
+                    Text(tab.label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayer(state: PlayerUiState, onOpen: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit) {
+    val app = rememberApp()
+    val song = state.currentId?.let { app.library.songMap.value[it] }
+    GlassCapsule(Modifier.fillMaxWidth().height(60.dp)) {
+        Box {
+            Row(
+                Modifier.fillMaxSize().clip(RoundedCornerShape(30.dp)).clickable(onClick = onOpen).padding(start = 8.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Artwork(
+                    song?.artPath, state.album.ifBlank { state.title }, Modifier.size(44.dp), CircleShape,
+                    data = if (song?.artPath == null) state.artData else null,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    Text(state.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = Tv.secondary)
+                }
+                IconButton(onClick = onToggle) {
+                    Icon(if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (state.isPlaying) "Pause" else "Play", modifier = Modifier.size(26.dp))
+                }
+                IconButton(onClick = onNext) { Icon(Icons.Filled.SkipNext, "Next", modifier = Modifier.size(28.dp)) }
+            }
+            // Thin progress line along the bottom edge of the capsule.
+            val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 28.dp).fillMaxWidth().height(2.dp),
+                color = Tv.label.copy(alpha = 0.8f),
+                trackColor = Tv.label.copy(alpha = 0.12f),
+                drawStopIndicator = {},
+                gapSize = 0.dp,
+            )
+        }
+    }
+}
+
+/** "A new version is available" → download → Android's installer. */
+@Composable
+private fun UpdateDialog() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by Updates.state.collectAsStateWithLifecycle()
+    val s = state
+    if (s is UpdateState.None) return
+    val release = when (s) {
+        is UpdateState.Available -> s.release
+        is UpdateState.Downloading -> s.release
+        is UpdateState.Ready -> s.release
+        is UpdateState.Failed -> s.release
+        UpdateState.None -> return
+    }
+    AlertDialog(
+        onDismissRequest = { if (s is UpdateState.Available) Updates.dismiss() },
+        title = { Text("Cove ${release.versionName} is available") },
+        text = {
+            Column {
+                if (release.notes.isNotBlank()) Text(release.notes, style = MaterialTheme.typography.bodyMedium)
+                when (s) {
+                    is UpdateState.Downloading -> {
+                        Spacer(Modifier.height(12.dp))
+                        LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
+                    }
+                    is UpdateState.Ready -> Text(
+                        "Downloaded. Tap Install. If Android asks, allow installs from Cove, then come back and tap Install again.",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp),
+                    )
+                    is UpdateState.Failed -> Text(
+                        "Download failed: ${s.message}", color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp),
+                    )
+                    else -> {}
+                }
+            }
+        },
+        confirmButton = {
+            when (s) {
+                is UpdateState.Available, is UpdateState.Failed ->
+                    TextButton(onClick = { scope.launch { Updates.download(ctx, release) } }) { Text("Update") }
+                is UpdateState.Ready -> TextButton(onClick = { Updates.install(ctx, s.apk) }) { Text("Install") }
+                else -> {}
+            }
+        },
+        dismissButton = {
+            if (s !is UpdateState.Downloading) TextButton(onClick = { Updates.dismiss() }) { Text("Later") }
+        },
+    )
+}
