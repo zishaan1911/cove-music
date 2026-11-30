@@ -120,3 +120,73 @@ fun LibraryScreen() {
         )
     }
 }
+
+/** One collection from the Library: playlists, artists, albums or songs. */
+@Composable
+fun LibraryListScreen(section: String) {
+    val app = rememberApp()
+    val nav = LocalNav.current
+    val songs by app.library.songs.collectAsStateWithLifecycle()
+    val songMap by app.library.songMap.collectAsStateWithLifecycle()
+    val albums by app.library.albums.collectAsStateWithLifecycle()
+    val artists by app.library.artists.collectAsStateWithLifecycle()
+    val user by app.library.user.collectAsStateWithLifecycle()
+    var sort by rememberSaveable { mutableStateOf(songSorts[0]) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    val title = when (section) { "playlists" -> "Playlists"; "artists" -> "Artists"; "albums" -> "Albums"; else -> "Songs" }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalBottomInset.current)) {
+        item {
+            Column(Modifier.statusBarsPadding()) {
+                Row(Modifier.padding(start = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Tv.accent) }
+                    Text("Library", color = Tv.accent, style = MaterialTheme.typography.bodyLarge)
+                }
+                Text(title, style = MaterialTheme.typography.displaySmall, modifier = Modifier.padding(start = 20.dp, bottom = 12.dp))
+            }
+        }
+        when (section) {
+            "playlists" -> {
+                item { ListRow("New Playlist", null, tint = Tv.accent, leading = { AddTile() }) { creating = true } }
+                items(user.playlists, key = { it.id }) { p ->
+                    val first = p.songIds.firstNotNullOfOrNull { songMap[it] }
+                    ListRow(p.name, "${p.songIds.size} songs", leading = { Artwork(first?.artPath, p.name, Modifier.size(56.dp)) }) {
+                        nav.navigate(Routes.playlist(p.id))
+                    }
+                }
+            }
+            "artists" -> items(artists, key = { it.name }) { a ->
+                ListRow(a.name, "${a.songs.size} songs", leading = { Artwork(a.artPath, a.name, Modifier.size(56.dp), CircleShape) }) {
+                    nav.navigate(Routes.artist(a.name))
+                }
+            }
+            "albums" -> item { AlbumGrid(albums) { nav.navigate(Routes.album(it.key)) } }
+            else -> {
+                val sorted = when (sort) {
+                    "Recently Added" -> songs.newestFirst()
+                    "Most Played" -> songs.sortedByDescending { user.plays[it.id] ?: 0 }
+                    else -> songs.sortedBy { it.title.lowercase() }
+                }
+                item {
+                    PlayButtons(onPlay = { app.player.play(sorted) }, onShuffle = { app.player.play(sorted, shuffle = true) }, modifier = Modifier.padding(bottom = 12.dp))
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { songSorts.forEach { s -> FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s) }) } }
+                }
+                items(sorted, key = { it.id }) { s -> SongRow(s, onClick = { app.player.play(sorted, sorted.indexOf(s)) }) }
+            }
+        }
+    }
+
+    if (creating) {
+        NameDialog("New playlist", "", "Create", { name -> nav.navigate(Routes.playlist(app.library.createPlaylist(name))) }, { creating = false })
+    }
+}
+
+@Composable
+private fun AddTile() {
+    Box(Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)).background(Tv.grouped), contentAlignment = Alignment.Center) {
+        Icon(Icons.Filled.Add, null, tint = Tv.accent)
+    }
+}
