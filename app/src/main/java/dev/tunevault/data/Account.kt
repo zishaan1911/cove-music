@@ -224,3 +224,26 @@ object Account {
         }
         return u
     }
+
+    private fun http(method: String, path: String, body: String?, auth: Boolean = true): Pair<Int, String> {
+        val conn = URL(SERVER + path).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            conn.setRequestProperty("content-type", "application/json")
+            if (auth && token.isNotBlank()) conn.setRequestProperty("authorization", "Bearer $token")
+            if (body != null) { conn.doOutput = true; conn.outputStream.use { it.write(body.toByteArray()) } }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            return code to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun JsonObject.str(k: String) = this[k]?.jsonPrimitive?.contentOrNull ?: ""
+    private fun JsonObject.long(k: String) = this[k]?.jsonPrimitive?.longOrNull ?: 0L
+    private fun JsonObject.obj(k: String) = (this[k] as? JsonObject) ?: JsonObject(emptyMap())
+    private fun JsonObject.arr(k: String) = (this[k] as? JsonArray) ?: JsonArray(emptyList())
+}
