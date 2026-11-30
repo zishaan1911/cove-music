@@ -221,3 +221,75 @@ class PlayerConnection(
     }
 
     fun removeFromQueue(index: Int) = withController { it.removeMediaItem(index) }
+
+    /** Moves a queued song (by playlist position). Used by drag-to-reorder with shuffle off. */
+    fun moveInQueue(from: Int, to: Int) = withController {
+        if (from in 0 until it.mediaItemCount && to in 0 until it.mediaItemCount) it.moveMediaItem(from, to)
+    }
+
+    /** Current play position, read on demand (e.g. for synced lyrics). */
+    fun positionNow(): Long = controller?.currentPosition ?: _state.value.positionMs
+
+    fun toggleShuffle() = withController { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+
+    fun cycleRepeat() = withController {
+        it.repeatMode = when (it.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+    }
+
+    // ---- State ----
+
+    private fun sync() {
+        if (demo) return
+        val c = controller ?: return
+        val item = c.currentMediaItem
+        val own = item?.mediaMetadata
+        val merged = c.mediaMetadata // includes tags read from the file itself
+
+        val upNext = mutableListOf<QueueEntry>()
+        val timeline = c.currentTimeline
+        if (!timeline.isEmpty && c.currentMediaItemIndex != C.INDEX_UNSET) {
+            var i = timeline.getNextWindowIndex(c.currentMediaItemIndex, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
+            while (i != C.INDEX_UNSET && upNext.size < 200) {
+                val md = c.getMediaItemAt(i).mediaMetadata
+                upNext += QueueEntry(i, c.getMediaItemAt(i).mediaId, md.title?.toString().orEmpty(), md.artist?.toString().orEmpty())
+                i = timeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
+            }
+        }
+
+        _state.update {
+            it.copy(
+                currentId = item?.mediaId,
+                title = (own?.title ?: merged.title)?.toString().orEmpty(),
+                artist = (own?.artist ?: merged.artist)?.toString().orEmpty(),
+                album = (own?.albumTitle ?: merged.albumTitle)?.toString().orEmpty(),
+                artUri = own?.artworkUri?.toString(),
+                artData = merged.artworkData,
+                isPlaying = c.isPlaying,
+                isBuffering = c.playbackState == Player.STATE_BUFFERING,
+                positionMs = c.currentPosition,
+                durationMs = c.duration.coerceAtLeast(0),
+                shuffle = c.shuffleModeEnabled,
+                repeatMode = c.repeatMode,
+                upNext = upNext,
+                error = if (c.playerError == null) null else it.error,
+            )
+        }
+    }
+
+    private fun describe(e: PlaybackException): String = when (e.errorCode) {
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            "GitHub couldn't serve this song. Check the file still exists, or your token for a private repo."
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+            "No connection. Songs you've played before still work offline."
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
+            "This file's format can't be played."
+        else -> "Playback error: ${e.errorCodeName}"
+    }
+}
