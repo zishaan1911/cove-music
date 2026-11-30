@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Soft play mark: a rounded play shape with a wave notch -->
+  <rect id="tile" width="512" height="512" rx="114" fill="#000"/>
+  <g id="icon">
+    <path d="M176 140c0-22 24-36 43-25l190 116c18 11 18 39 0 50L219 397c-19 11-43-3-43-25z" fill="#2ee6a6"/>
+    <circle cx="232" cy="256" r="34" fill="#000"/>
+  </g>
+</svg>
