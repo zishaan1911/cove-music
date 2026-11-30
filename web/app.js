@@ -1529,3 +1529,76 @@ function renderManageList() {
   const M = Manage, box = $('#mg-list'); if (!box) return;
   M.list = manageFiltered();
   const shown = M.list.slice(0, MG_LIMIT);
+  const day = t => t > 1e9 ? new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  box.innerHTML = shown.length ? `<div class="mg-list">${shown.map((s, i) => `
+    <div class="mg-item${M.sel.has(s.id) ? ' on' : ''}" data-i="${i}" role="checkbox" tabindex="0" aria-checked="${M.sel.has(s.id)}">
+      <span class="mg-box" aria-hidden="true"></span>
+      <div class="thumb">${art(s.art, s.album)}</div>
+      <div class="mg-tx"><div class="st">${esc(s.title)}</div><div class="sa">${esc(s.artist)} · ${esc(s.album)}</div></div>
+      <div class="mg-meta">${esc(day(s.addedAt))}</div>
+      <div class="mg-meta d">${s.duration ? fmt(s.duration) : ''}</div>
+    </div>`).join('')}</div>${M.list.length > MG_LIMIT ? `<div class="footnote" style="padding-left:0">Showing ${MG_LIMIT} of ${M.list.length}. Narrow the filter to see the rest. "Select all" still picks all ${M.list.length}.</div>` : ''}`
+    : `<div class="empty" style="padding-left:0">${M.dupes ? 'No possible duplicates here.' : 'No songs match these filters.'}</div>`;
+  renderManageBar();
+}
+
+function renderManageBar() {
+  const M = Manage, bar = $('#mg-bar'); if (!bar) return;
+  for (const id of M.sel) if (!S.byId.has(id)) M.sel.delete(id);
+  const n = M.sel.size, inView = M.list.filter(s => M.sel.has(s.id)).length;
+  const all = M.list.length > 0 && inView === M.list.length;
+  const mb = [...M.sel].reduce((t, id) => t + (S.byId.get(id)?.size || 0), 0) / 1e6;
+  bar.innerHTML = `<label class="mg-all"><input type="checkbox" id="mg-all"${all ? ' checked' : ''}${M.list.length ? '' : ' disabled'}>
+      <span>${n ? `<b>${n}</b> selected${n > inView ? ` (${n - inView} hidden by filters)` : ''}${mb >= 1 ? ` · ${mb.toFixed(0)} MB` : ''}` : `Select all ${M.list.length}`}</span></label>
+    <span class="mg-gap"></span>
+    ${n ? '<button class="btn ghost" id="mg-none">Deselect</button>' : ''}
+    <button class="btn danger" id="mg-del"${n && !M.busy ? '' : ' disabled'}>${M.busy ? 'Deleting…' : n ? `Delete ${n} song${n > 1 ? 's' : ''}` : 'Delete'}</button>`;
+  const cb = $('#mg-all'); if (cb) cb.indeterminate = inView > 0 && !all;
+}
+
+function bindManage() {
+  const M = Manage, page = $('.mg'); if (!page) return;
+  renderManageList();
+  const q = $('#mg-q');
+  q.oninput = () => { M.q = q.value; clearTimeout(bindManage.t); bindManage.t = setTimeout(renderManageList, 150); };
+  page.onchange = e => {
+    const f = e.target.dataset.f;
+    if (f) { M[f] = e.target.value; if (f === 'artist') M.album = ''; return render(); }
+    if (e.target.id === 'mg-all') { for (const s of M.list) e.target.checked ? M.sel.add(s.id) : M.sel.delete(s.id); return renderManageList(); }
+  };
+  page.onkeydown = e => { if ((e.key === ' ' || e.key === 'Enter') && e.target.classList.contains('mg-item')) { e.preventDefault(); e.target.click(); } };
+  page.onclick = e => {
+    const item = e.target.closest('.mg-item');
+    if (item) {
+      const i = +item.dataset.i, s = M.list[i], on = !M.sel.has(s.id);
+      const [a, b] = e.shiftKey && M.last >= 0 ? [Math.min(M.last, i), Math.max(M.last, i)] : [i, i];
+      for (let k = a; k <= b; k++) {
+        const x = M.list[k]; on ? M.sel.add(x.id) : M.sel.delete(x.id);
+        const el = $(`.mg-item[data-i="${k}"]`, page);
+        if (el) { el.classList.toggle('on', on); el.setAttribute('aria-checked', on); }
+      }
+      M.last = i;
+      return renderManageBar();
+    }
+    const id = e.target.closest('button')?.id;
+    if (id === 'mg-dupes') { M.dupes = !M.dupes; return render(); }
+    if (id === 'mg-reset') { Object.assign(M, { q: '', artist: '', album: '', genre: '', lang: '', added: '', dupes: false }); return render(); }
+    if (id === 'mg-none') { M.sel.clear(); return renderManageList(); }
+    if (id === 'mg-del') return confirmDelete();
+    const chip = e.target.closest('[data-act="chip"]');
+    if (chip && chip.dataset.key === 'mgSort') { e.stopPropagation(); M.sort = chip.dataset.val; return render(); }
+  };
+}
+
+function confirmDelete() {
+  const M = Manage, ids = [...M.sel], n = ids.length; if (!n || M.busy) return;
+  const names = ids.slice(0, 3).map(id => S.byId.get(id)).filter(Boolean).map(s => `<li>${esc(s.title)} <span>· ${esc(s.artist)}</span></li>`).join('');
+  modal(`<h3>Delete ${n} song${n > 1 ? 's' : ''}?</h3>
+    <ul class="mg-confirm">${names}${n > 3 ? `<li><span>and ${n - 3} more</span></li>` : ''}</ul>
+    <p class="mg-warn">They'll disappear from Cove on every device, including from everyone's playlists. The files go to the bin in your Google Drive. To bring a song back, upload it again.</p>
+    <div class="btns"><button class="btn ghost" data-close>Cancel</button><button class="btn danger" id="ok">Delete ${n} song${n > 1 ? 's' : ''}</button></div>`, m => {
+    $('#ok', m).onclick = async () => { m.hidden = true; await deleteSongs(ids); };
+  });
+}
+
+async function deleteSongs(ids) {
