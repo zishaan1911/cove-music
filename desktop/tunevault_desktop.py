@@ -73,3 +73,94 @@ class DriveSource:
         self.lock = threading.Lock()
         self._index = None
         self._index_at = 0.0
+
+    def library(self, force: bool = False) -> bytes:
+        with self.lock:
+            if force or self._index is None or time.time() - self._index_at > 30:
+                iid = self.up.load_state().get("index_id")
+                if not iid:
+                    self._index = b'{"songs": []}'
+                else:
+                    r = self.session.get(f"{API}/{iid}?alt=media", timeout=60)
+                    r.raise_for_status()
+                    self._index = r.content
+                self._index_at = time.time()
+            return self._index
+
+    def open(self, file_id: str, range_header: str | None):
+        headers = {"Range": range_header} if range_header else {}
+        return self.session.get(f"{API}/{file_id}?alt=media", headers=headers, stream=True, timeout=60)
+
+    def upload(self, sources: list[Path], emit) -> dict:
+        return self.up.upload_sources(sources, emit=emit)
+
+    def delete(self, ids: list[str]) -> dict:
+        """Removes songs from the library index, then moves their files to the Drive bin.
+        Covers still used by other songs are kept. Returns counts only."""
+        from googleapiclient.errors import HttpError
+        up = self.up
+        svc = up.drive_service()
+        state = up.load_state()
+        folder_id = up.ensure_folder(svc, state)
+        index = up.load_index(svc, state)
+        want = set(ids)
+        gone = [s for s in index["songs"] if s.get("id") in want]
+        if not gone:
+            return {"removed": 0, "binFailed": 0}
+        index["songs"] = [s for s in index["songs"] if s.get("id") not in want]
+        still_used = {s.get("art") for s in index["songs"]}
+        unused_covers = {s["art"] for s in gone if s.get("art") and s["art"] not in still_used}
+        # Forget unused covers too, so uploading the song again brings its cover back.
+        index["covers"] = {d: c for d, c in index.get("covers", {}).items() if c not in unused_covers}
+        up.save_index(svc, state, folder_id, index)  # first, so the songs leave Cove even if the bin step fails
+        files = [s["id"] for s in gone] + [s["lyrics"] for s in gone if s.get("lyrics")] + sorted(unused_covers)
+        failed = 0
+        for fid in files:
+            try:
+                svc.files().update(fileId=fid, body={"trashed": True}).execute(num_retries=5)
+            except HttpError as e:
+                if e.resp.status != 404:
+                    failed += 1
+        self.library(force=True)
+        return {"removed": len(gone), "binFailed": failed}
+
+
+class DemoSource:
+    """Made-up songs (generated tones), for trying the app without a Google account."""
+
+    GENRES = ["Electronic", "Lo-fi", "Rock", "Jazz"]
+
+    def __init__(self):
+        self.dir = HOME / "demo"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        from tv_drive_upload import find_ffmpeg
+        ff = find_ffmpeg()
+        songs = []
+        n = 0
+        for a in range(6):
+            artist = f"Demo Artist {chr(65 + a)}"
+            for b in range(2):
+                album = f"Test Album {a * 2 + b + 1}"
+                cover = f"cover{a}{b}"
+                hue = (a * 60 + b * 25) % 360
+                if not (self.dir / cover).exists():
+                    subprocess.run([ff, "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                                    f"gradients=s=400x400:c0=0x{_hsl(hue, .55, .55)}:c1=0x{_hsl(hue + 40, .6, .25)}:d=1",
+                                    "-frames:v", "1", "-f", "mjpeg", str(self.dir / cover)], check=True)
+                for t in range(4):
+                    n += 1
+                    sid = f"song{n}"
+                    if not (self.dir / sid).exists():
+                        freq = 220 + n * 23
+                        subprocess.run([ff, "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                                        f"sine=frequency={freq}:duration=20", "-c:a", "libopus", "-b:a", "48k",
+                                        "-f", "ogg", str(self.dir / sid)], check=True)
+                    songs.append({"id": sid, "title": f"Test Song {n}", "artist": artist, "album": album,
+                                  "track": t + 1, "duration": 20, "art": cover, "genre": self.GENRES[a % 4],
+                                  "year": 2020 + a, "added": int(time.time()) - n * 3600, "lang": ["English", "Hindi", "Punjabi"][a % 3],
+                                  "lyrics": "lyr1" if n == 1 else None})
+        (self.dir / "lyr1").write_text("\n".join(f"[00:{i * 2:02d}.00]Demo lyric line {i + 1}" for i in range(10)), encoding="utf-8")
+        self.index = json.dumps({"songs": songs}).encode()
+
+    def library(self, force: bool = False) -> bytes:
+        return self.index
