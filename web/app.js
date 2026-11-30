@@ -517,3 +517,84 @@ const Listen = {
     chain.reduce((a, b) => (a.connect(b), b));
     g.wired = key;
   },
+  applyEq() {
+    this.ensureGraph();
+    const g = this.graph; if (!g) return;
+    const on = this.eqOn(), t = g.ctx.currentTime;
+    // glide while playing (no clicks); set straight away otherwise
+    const set = (param, v) => g.ctx.state === 'running' ? param.setTargetAtTime(v, t, 0.02) : (param.cancelScheduledValues(0), param.value = v);
+    g.bands.forEach((b, i) => set(b.gain, on ? this.prefs.eqGains[i] || 0 : 0));
+    set(g.pre.gain, on ? 10 ** (this.prefs.eqPreamp / 20) : 1);
+    set(g.boost.gain, 10 ** (this.prefs.boost / 20));
+    this.wire();
+    if (g.ctx.state === 'suspended' && !audio.paused) g.ctx.resume();
+  },
+  tick() {
+    let v = 1;
+    const fade = this.prefs.fade, d = audio.duration, t = audio.currentTime;
+    if (fade > 0 && isFinite(d) && d > fade * 3) {
+      const fadeIn = this.autoStarted ? t / fade : 1;
+      const hasNext = S.pos + 1 < S.order.length || S.repeat > 0;
+      const fadeOut = hasNext ? (d - t) / fade : 1;
+      v = Math.max(0, Math.min(1, fadeIn, fadeOut));
+      if (t > fade) this.autoStarted = false;
+    }
+    if (this.sleep.until) {
+      const left = this.sleep.until - Date.now();
+      if (left <= 0) { audio.pause(); this.cancelSleep(); toast('Sleep timer: paused'); }
+      else if (left < 10000) v = Math.min(v, left / 10000);
+    }
+    // Volume can't be changed from code on iPhone; there the equalizer's gain stage does the fading if it's on.
+    if (this.graph) { this.graph.gain.gain.value = v; if (audio.volume !== this.base) audio.volume = this.base; }
+    else { const want = this.base * v; if (Math.abs(audio.volume - want) > 0.001) audio.volume = want; }
+  },
+  sleepIn(min) { this.sleep = { until: Date.now() + min * 60000, endOfSong: false }; this.sleepChanged(); toast(`Pausing in ${min} minutes`); },
+  sleepEnd() { this.sleep = { until: 0, endOfSong: true }; this.sleepChanged(); toast('Pausing when this song ends'); },
+  cancelSleep() { this.sleep = { until: 0, endOfSong: false }; this.sleepChanged(); },
+  sleepActive() { return !!(this.sleep.until || this.sleep.endOfSong); },
+  sleepChanged() { $('#btn-sleep')?.classList.toggle('on', this.sleepActive()); $('#now-sleep')?.classList.toggle('on', this.sleepActive()); },
+};
+setInterval(() => Listen.tick(), 150);
+Listen.applyEq();
+
+/** Artists you play in the same sitting (within 30 minutes) count as related. */
+function relatedArtists() {
+  const rel = {}; let session = [], last = 0;
+  const close = () => { const a = [...new Set(session)]; for (const x of a) for (const y of a) if (x !== y) ((rel[x] ||= {})[y] = (rel[x][y] || 0) + 1); session = []; };
+  for (const e of S.user.history.slice().sort((a, b) => a.at - b.at)) {
+    if (e.at - last > 1800) close();
+    const s = S.byId.get(e.id); if (s) session.push(s.artist); last = e.at;
+  }
+  close(); return rel;
+}
+
+/** "Play similar": a station that starts with this song and continues with songs close to it. */
+function radio(seed, size = 50) {
+  const u = S.user;
+  const pool = u.favLanguages.length ? S.songs.filter(s => u.favLanguages.includes(s.lang) || s.lang === seed.lang) : S.songs;
+  const rel = relatedArtists()[seed.artist] || {}; const maxRel = Math.max(1, ...Object.values(rel));
+  const likedSet = new Set(u.liked);
+  const scored = pool.filter(s => s.id !== seed.id).map(s => {
+    let v = 0;
+    if (s.artist === seed.artist) v += 3;
+    v += 2 * ((rel[s.artist] || 0) / maxRel);
+    if (s.genre && s.genre === seed.genre) v += 1.6;
+    if (s.lang && s.lang === seed.lang) v += 0.6;
+    if (s.year && seed.year && Math.abs(s.year - seed.year) <= 3) v += 0.4;
+    if (likedSet.has(s.id)) v += 0.5;
+    v += Math.min(u.plays[s.id] || 0, 10) * 0.05;
+    return [s, v + Math.random() * 0.9];
+  }).filter(([, v]) => v > 0.9).sort((a, b) => b[1] - a[1]).slice(0, size * 2).map(([s]) => s);
+  const out = [seed], per = { [seed.artist]: 1 }, rest = scored.slice();
+  while (out.length < size && rest.length) {
+    const i = rest.findIndex(s => s.artist !== out.at(-1).artist && (per[s.artist] || 0) < 6);
+    if (i < 0) break;
+    const [s] = rest.splice(i, 1); out.push(s); per[s.artist] = (per[s.artist] || 0) + 1;
+  }
+  if (out.length < 15) out.push(...scored.filter(s => !out.includes(s)).slice(0, 15 - out.length));
+  return out;
+}
+function playSimilar(s) { playList(radio(s)); toast(`Playing songs like “${s.title}”`); }
+
+function openSleep() {
+  const st = Listen.sleep;
