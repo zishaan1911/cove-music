@@ -148,3 +148,74 @@ function recommend() {
   const today = Math.floor(now / DAY);
   const artistAff = {}, genreAff = {}, lastPlayed = {};
   const add = (m, k, w) => { if (k) m[k] = (m[k] || 0) + w; };
+  for (const e of history) {
+    const s = S.byId.get(e.id); const w = Math.exp(-Math.max(0, now - e.at) / (30 * DAY));
+    add(artistAff, s.artist, w); add(genreAff, s.genre, w); lastPlayed[s.id] = Math.max(lastPlayed[s.id] || 0, e.at);
+  }
+  for (const id of likedSet) { const s = S.byId.get(id); if (s) { add(artistAff, s.artist, 2); add(genreAff, s.genre, 1.5); } }
+  u.favArtists.forEach(a => add(artistAff, a, 3));
+  u.favGenres.forEach(g => add(genreAff, g, 2));
+  const score = s => (artistAff[s.artist] || 0) + 0.6 * (genreAff[s.genre] || 0) + (likedSet.has(s.id) ? 1.5 : 0);
+  const mixes = [];
+  const mix = (id, title, subtitle, list) => list.length >= 3 && mixes.push({ id, title, subtitle, songs: list, art: list.find(s => s.art)?.art });
+
+  if (!history.length && !likedSet.size && !u.favArtists.length && !u.favGenres.length) {
+    // Round-robin across artists so the mix is varied, but keep going until it has enough songs.
+    const r = rng(today);
+    const queues = shuffled(Object.values(songs.reduce((m, s) => ((m[s.artist] ||= []).push(s), m), {})).map(l => shuffled(l, r)), r);
+    const starter = [];
+    while (starter.length < 40 && queues.some(q => q.length)) for (const q of queues) if (q.length && starter.length < 40) starter.push(q.shift());
+    mix('starter', 'Start here', u.favLanguages.length ? `A bit of everything in ${u.favLanguages.join(', ')}` : 'A bit of everything in your library', starter);
+    return mixes;
+  }
+  if (history.length < 20 && (u.favArtists.length || u.favGenres.length)) {
+    const r = rng(today * 17);
+    mix('picks', 'Your Picks', 'Built from the artists and genres you chose',
+      shuffled(songs.filter(s => u.favArtists.includes(s.artist) || u.favGenres.includes(s.genre)).sort((a, b) => score(b) - score(a)).slice(0, 60), r).slice(0, 40));
+  }
+  const recentCounts = {}; history.filter(e => now - e.at < 30 * DAY).forEach(e => (recentCounts[e.id] = (recentCounts[e.id] || 0) + 1));
+  mix('on_repeat', 'On Repeat', "Songs you can't stop playing",
+    Object.entries(recentCounts).filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).slice(0, 30).map(([id]) => S.byId.get(id)));
+  const useGenres = Object.keys(genreAff).length >= 2;
+  const seeds = Object.entries(useGenres ? genreAff : artistAff).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => k);
+  let n = 0;
+  for (const seed of seeds) {
+    if (n >= 3) break;
+    const pool = songs.filter(s => (useGenres ? s.genre : s.artist) === seed);
+    if (pool.length < 5) continue;
+    const r = rng(today * 31 + hash(seed));
+    const fam = shuffled(pool.filter(s => played.has(s.id) || likedSet.has(s.id)).sort((a, b) => score(b) - score(a)).slice(0, 25), r);
+    const fresh = shuffled(pool.filter(s => !played.has(s.id) && !likedSet.has(s.id)).sort((a, b) => score(b) - score(a)).slice(0, 25), r);
+    const out = []; while (fam.length || fresh.length) { const q = (out.length % 2 === 0 && fam.length) || !fresh.length ? fam : fresh; out.push(q.shift()); }
+    n++;
+    mix('daily' + n, 'Daily Mix ' + n, [...new Set(out.map(s => s.artist))].slice(0, 3).join(', ') || seed, out.slice(0, 40));
+  }
+  const week = Math.floor(today / 7);
+  mix('discover', 'Discover', 'New to you, picked from what you like',
+    songs.filter(s => !played.has(s.id) && !likedSet.has(s.id)).map(s => [s, score(s) + rng(week * 7919 + hash(s.id))() * 0.5])
+      .filter(([, v]) => v > 0.2).sort((a, b) => b[1] - a[1]).slice(0, 30).map(([s]) => s));
+  const dated = songs.filter(s => s.addedAt > 1e9); const newest = Math.max(0, ...dated.map(s => s.addedAt));
+  mix('fresh', 'Fresh Finds', 'Just added, not played yet',
+    dated.filter(s => newest - s.addedAt < 30 * DAY && !played.has(s.id)).sort((a, b) => score(b) - score(a)).slice(0, 30));
+  mix('rediscover', 'Rediscover', "Old favourites you haven't played lately",
+    songs.filter(s => (likedSet.has(s.id) || (u.plays[s.id] || 0) >= 3) && now - (lastPlayed[s.id] || 0) > 60 * DAY)
+      .sort((a, b) => (u.plays[b.id] || 0) - (u.plays[a.id] || 0)).slice(0, 30));
+  return mixes;
+}
+
+// ---------------------------------------------------------------- player
+const audio = $('#audio');
+audio.volume = store.get('volume', 0.8);
+const current = () => S.byId.get(S.queue[S.order[S.pos]]);
+
+function playList(list, start = 0, shuffle = false) {
+  if (!list.length) return;
+  S.queue = list.map(s => s.id);
+  S.shuffle = shuffle;
+  const startIdx = shuffle ? Math.floor(Math.random() * list.length) : Math.min(start, list.length - 1);
+  buildOrder(startIdx);
+  S.pos = 0;
+  loadCurrent(true);
+}
+
+function buildOrder(first) {
