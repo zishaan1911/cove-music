@@ -1,7 +1,7 @@
 // Makes Cove installable, lets the app shell open without a connection, and keeps songs on this device
 // so replays don't go back to the server (less load on it, and they play offline).
-const CACHE = 'cove-shell-202611301600';
-const SHELL = ['./', 'index.html', 'app.css?v=202611301600', 'app.js?v=202611301600', 'icon.svg', 'manifest.json', 'icon-192.png'];
+const CACHE = 'cove-shell-202611301700';
+const SHELL = ['./', 'index.html', 'app.css?v=202611301700', 'app.js?v=202611301700', 'icon.svg', 'manifest.json', 'icon-192.png'];
 const AUDIO = 'cove-audio-v1';   // pieces of songs, exactly as the player streamed them
 const COVERS = 'cove-covers-v1'; // album covers (their ids never change)
 const KEEP = [CACHE, AUDIO, COVERS];
