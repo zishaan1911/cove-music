@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Share
 import dev.tunevault.data.Recommender
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -352,6 +353,15 @@ fun SongRow(
                     text = { Text("Add to playlist…") },
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
                     onClick = { menu = false; pickPlaylist = true },
+                )
+                DropdownMenuItem(
+                    text = { Text("Share…") },
+                    leadingIcon = { Icon(Icons.Filled.Share, null) },
+                    onClick = {
+                        menu = false
+                        val now = app.player.state.value.currentId == song.id
+                        Share.send(ctx, song, if (now) Share.nowSec(ctx, song) else 0)
+                    },
                 )
                 DropdownMenuItem(
                     text = { Text(if (liked) "Remove from Liked songs" else "Add to Liked songs") },

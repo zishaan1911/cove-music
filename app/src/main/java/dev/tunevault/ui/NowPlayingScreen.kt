@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
@@ -190,6 +191,9 @@ private fun androidx.compose.foundation.layout.ColumnScope.PlayerLayout(
                 modifier = Modifier.clickable(onClick = onArtist),
             )
         }
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        if (song != null) RoundGlyph(Icons.Filled.Share, "Share") { dev.tunevault.ui.Share.send(ctx, song, dev.tunevault.ui.Share.nowSec(ctx, song)) }
+        Spacer(Modifier.width(10.dp))
         RoundGlyph(if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (liked) "Unlike" else "Like", onLike)
     }
     Spacer(Modifier.height(24.dp))
@@ -279,7 +283,7 @@ private fun LyricsBody(song: Song?, modifier: Modifier) {
             l.synced -> {
                 val list = rememberLazyListState()
                 var pos by remember { mutableLongStateOf(0L) }
-                LaunchedEffect(l) { while (true) { pos = app.player.positionNow(); delay(200) } }
+                LaunchedEffect(l) { while (true) { pos = app.player.positionNow() + ((song?.leadSec ?: 0.0) * 1000).toLong(); delay(200) } } // lyric times count from the file's start
                 val current = l.lines.indexOfLast { it.timeMs <= pos + 150 }
                 LaunchedEffect(current) { if (current >= 0) list.animateScrollToItem((current - 1).coerceAtLeast(0)) }
                 LazyColumn(state = list, contentPadding = PaddingValues(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxSize()) {
@@ -287,7 +291,7 @@ private fun LyricsBody(song: Song?, modifier: Modifier) {
                         Text(
                             line.text.ifBlank { "♪" }, style = big,
                             color = when { i == current -> Color.White; i < current -> Color.White.copy(alpha = 0.34f); else -> Color.White.copy(alpha = 0.5f) },
-                            modifier = Modifier.fillMaxWidth().clickable { app.player.seekTo(line.timeMs) },
+                            modifier = Modifier.fillMaxWidth().clickable { app.player.seekTo((line.timeMs - ((song?.leadSec ?: 0.0) * 1000).toLong()).coerceAtLeast(0)) },
                         )
                     }
                     item { Text(l.source, color = White62, style = MaterialTheme.typography.labelSmall) }

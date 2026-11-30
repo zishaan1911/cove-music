@@ -50,12 +50,14 @@ class MainActivity : ComponentActivity() {
             }
         }
         FunWidgets.handle(this, intent) // opened from a widget: play its song or a surprise mix
+        dev.tunevault.ui.Share.handle(this, intent) // opened from a shared song link
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         FunWidgets.handle(this, intent)
+        dev.tunevault.ui.Share.handle(this, intent)
     }
 
     override fun onStart() {
