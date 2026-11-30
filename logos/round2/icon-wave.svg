@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- One bold wave: a hum -->
+  <rect id="tile" width="512" height="512" rx="114" fill="#000"/>
+  <g id="icon">
+    <path d="M118 256c34-96 94-96 128 0s94 96 128 0" fill="none" stroke="#2ee6a6" stroke-width="60" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
