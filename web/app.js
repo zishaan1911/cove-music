@@ -1989,3 +1989,76 @@ const Account = {
       ? `<button class="acct" data-act="account" aria-label="Account: ${esc(u.name)}">${u.picture ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer">` : this.initial(u)}</button>`
       : '<button class="acct signin" data-act="account">Sign in</button>';
   },
+
+  renderBadge() {
+    const side = $('#side-account');
+    if (side) side.innerHTML = !this.enabled ? '' : this.user
+      ? `<button class="side-acct" data-act="account">${this.user.picture ? `<img src="${esc(this.user.picture)}" alt="" referrerpolicy="no-referrer">` : `<span>${this.initial(this.user)}</span>`}<span class="nm">${esc(this.user.name)}</span></button>`
+      : '<button class="side-acct" data-act="account"><span>↪</span><span class="nm">Sign in to sync</span></button>';
+    $$('.acct-slot').forEach(s => (s.innerHTML = this.badgeHtml()));
+  },
+
+  open() {
+    const u = this.user;
+    if (!u) {
+      modal(`<h3>Sync your music</h3><p style="color:var(--muted);margin:0 0 18px">Sign in with Google to keep your likes, playlists and mixes the same on your phone, computer and the web.</p>
+        <div id="gsi-btn" style="min-height:44px;display:flex;justify-content:center"></div>
+        <p style="color:var(--faint);font-size:12px;margin:16px 0 0">Cove only gets your name, email address and profile picture. The library's owner can see who has signed in and what they play, to keep the music relevant.</p>
+        <div class="btns"><button class="btn ghost" data-close>Not now</button></div>`, m => this.renderButton($('#gsi-btn', m)));
+      return;
+    }
+    const ago = this.lastSync ? `Synced ${Math.max(1, Math.round((Date.now() - this.lastSync) / 60000))} min ago` : 'Not synced yet';
+    modal(`<div style="display:flex;gap:14px;align-items:center">${u.picture ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer" style="width:56px;height:56px;border-radius:50%">` : ''}
+      <div><h3 style="margin:0">${esc(u.name)}</h3><div style="color:var(--muted)">${esc(u.email)}</div></div></div>
+      <p style="color:var(--muted);margin:18px 0 0">Your likes, playlists and mixes sync to every device you sign in on. ${esc(ago)}.</p>
+      <p style="color:var(--faint);font-size:12px;margin:10px 0 0">The library's owner can see your name and what you play.</p>
+      <div class="btns"><button class="btn ghost" id="signout">Sign out</button><button class="btn primary" id="syncnow">Sync now</button></div>`, m => {
+      $('#signout', m).onclick = () => { m.hidden = true; this.signOut(); };
+      $('#syncnow', m).onclick = async () => { await this.sync(); m.hidden = true; toast('Synced'); };
+    });
+  },
+
+  start() {
+    this.renderBadge();
+    if (!this.enabled) return;
+    if (this.token) this.sync();
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.sync(); });
+  },
+};
+
+// ---------------------------------------------------------------- start
+async function start() {
+  try { S.config = await (await api('api/config')).json(); } catch (e) { if (e.message === 'locked') return; }
+  if (S.config.signInRequired) {
+    // A saved sign-in is checked (and the streaming cookie refreshed) before anything loads.
+    let ok = false;
+    if (Account.token) {
+      try { const r = await fetch('api/auth/me', { headers: Account.headers() }); ok = r.ok && Boolean((await r.json()).user); if (r.ok && !ok) Account.forget(); }
+      catch { ok = true; } // offline: let the cached app open
+    }
+    if (!ok) { hello(); showGate(); return; }
+  }
+  renderSidebar();
+  try { await loadLibrary(); } catch (e) {
+    if (e.message === 'locked') return;
+    $('#main').innerHTML = `<div class="page"><h1>Can't reach your music</h1><div class="empty" style="padding:0">${esc(e.message)}</div></div>`; return;
+  }
+  renderSidebar();
+  addEventListener('hashchange', render);
+  render();
+  restoreSession();
+  if (new URLSearchParams(location.search).has('onboarded')) S.user.onboarded = true; // used for screenshots/tests
+  if (!S.user.onboarded && S.songs.length) showOnboarding();
+  if (S.config.canUpload) pollJobs();
+  Account.start();
+  setTimeout(() => { if (!$('.onboard')) Install.show(); }, 4000);
+  if (S.config.mode === 'web' && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Desktop app: tell the helper the window is still open (it shuts down when the window closes).
+  if (S.config.mode === 'desktop') setInterval(() => fetch('api/ping').catch(() => {}), 5000);
+  const doAction = new URLSearchParams(location.search).get('do');
+  if (doAction === 'shuffle' && S.songs.length) { playList(S.songs, 0, true); if (audio.paused) toast('Tap play to start'); }
+  if (doAction === 'resume' && current()) { audio.play().catch(() => toast('Tap play to carry on')); }
+  if (doAction) history.replaceState(null, '', location.pathname + location.hash);
+  if (S.config.mode === 'desktop') { requestBadge(); setInterval(requestBadge, 5 * 60 * 1000); }
+}
+start();
