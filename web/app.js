@@ -439,3 +439,81 @@ const EQ_PRESETS = {
   'Small Speakers': [5, 5, 4, 2, 0, -1, 0, 1, 2, 2],
   'Late Night': [-5, -4, -2, 0, 1, 2, 1, 0, -2, -3],
 };
+// Older versions saved five bands (60, 230, 910, 3600, 14000 Hz): spread them over the ten.
+function eqUpgrade(g) {
+  if (!Array.isArray(g)) return EQ_PRESETS.Flat.slice();
+  if (g.length === 10) return g.map(x => +x || 0);
+  const old = [60, 230, 910, 3600, 14000].map(Math.log);
+  return EQ_FREQS.map(f => {
+    const x = Math.log(f), i = old.findLastIndex(o => o <= x);
+    if (i < 0) return g[0] || 0;
+    if (i >= old.length - 1) return g[old.length - 1] || 0;
+    const t = (x - old[i]) / (old[i + 1] - old[i]);
+    return Math.round(((g[i] || 0) + ((g[i + 1] || 0) - (g[i] || 0)) * t) * 2) / 2;
+  });
+}
+// Gain in dB of one RBJ biquad at frequency f (what Web Audio and Android both build), for drawing the curve.
+function biquadDb(type, f0, gain, f, fs = 48000) {
+  const A = 10 ** (gain / 40), w0 = 2 * Math.PI * f0 / fs, cw = Math.cos(w0), sw = Math.sin(w0);
+  let b0, b1, b2, a0, a1, a2;
+  if (type === 'peaking') {
+    const al = sw / (2 * EQ_Q);
+    [b0, b1, b2, a0, a1, a2] = [1 + al * A, -2 * cw, 1 - al * A, 1 + al / A, -2 * cw, 1 - al / A];
+  } else {
+    const al = sw / 2 * Math.SQRT2, sq = 2 * Math.sqrt(A) * al, lo = type === 'lowshelf' ? 1 : -1;
+    b0 = A * ((A + 1) - lo * (A - 1) * cw + sq); b1 = lo * 2 * A * ((A - 1) - lo * (A + 1) * cw); b2 = A * ((A + 1) - lo * (A - 1) * cw - sq);
+    a0 = (A + 1) + lo * (A - 1) * cw + sq; a1 = -lo * 2 * ((A - 1) + lo * (A + 1) * cw); a2 = (A + 1) + lo * (A - 1) * cw - sq;
+  }
+  const w = 2 * Math.PI * f / fs, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+  const nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2), dr = a0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+  return 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di));
+}
+const eqType = i => i === 0 ? 'lowshelf' : i === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking';
+function eqResponse(gains, preamp, f) { return preamp + gains.reduce((t, g, i) => t + (g ? biquadDb(eqType(i), EQ_FREQS[i], g, f) : 0), 0); }
+
+const Listen = {
+  prefs: (() => {
+    const p = Object.assign({ fade: 0, eqPreset: 'Flat', eqGains: null, eqPreamp: 0, eqLimiter: true, eqOn: null, eqCustom: {}, boost: 0 }, store.get('playback', {}));
+    p.eqGains = eqUpgrade(p.eqGains);
+    if (p.eqOn === null) p.eqOn = p.eqGains.some(g => g !== 0); // older versions: on whenever a band was moved
+    return p;
+  })(),
+  sleep: { until: 0, endOfSong: false },
+  base: store.get('volume', 0.8), // the volume slider; fades multiply on top of it
+  autoStarted: false,
+  graph: null,
+  save() { store.set('playback', this.prefs); },
+  eqOn() { return this.prefs.eqOn && (this.prefs.eqGains.some(g => g !== 0) || this.prefs.eqPreamp !== 0); },
+  eqName() { return this.eqOn() ? this.prefs.eqPreset : 'Off'; },
+  boostOn() { return this.prefs.boost > 0; },
+  soundName() { return [this.eqOn() ? this.prefs.eqPreset : '', this.boostOn() ? `Boost +${this.prefs.boost} dB` : ''].filter(Boolean).join(' · ') || 'Off'; },
+  // The equalizer runs the song through Web Audio. Built only once someone turns it on, because on iPhone
+  // Web Audio can go quiet when the screen locks. Chain: preamp, 10 bands, limiter, fade gain.
+  ensureGraph() {
+    if (this.graph || !(this.eqOn() || this.boostOn())) return;
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = ctx.createMediaElementSource(audio);
+      const pre = ctx.createGain();
+      const bands = EQ_FREQS.map((f, i) => {
+        const b = ctx.createBiquadFilter();
+        b.type = eqType(i); b.frequency.value = f; b.Q.value = EQ_Q; return b;
+      });
+      const lim = ctx.createDynamicsCompressor(); // a fast, hard limiter just under 0 dB: stops boosts from crackling
+      lim.threshold.value = -1; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12;
+      const boost = ctx.createGain(); // the volume booster, after the equalizer
+      const gain = ctx.createGain();
+      gain.connect(ctx.destination);
+      this.graph = { ctx, src, pre, bands, boost, lim, gain, wired: '' };
+      audio.addEventListener('play', () => ctx.state === 'suspended' && ctx.resume());
+    } catch { this.graph = null; }
+  },
+  wire() {
+    // Boosting always goes through the limiter: it's what keeps a louder song from crackling.
+    const g = this.graph, on = this.eqOn(), up = this.boostOn(), lim = up || (on && this.prefs.eqLimiter), key = `${on}${up}${lim}`;
+    if (g.wired === key) return;
+    [g.src, g.pre, ...g.bands, g.boost, g.lim].forEach(n => { try { n.disconnect(); } catch {} });
+    const chain = [g.src, ...(on ? [g.pre, ...g.bands] : []), ...(up ? [g.boost] : []), ...(lim ? [g.lim] : []), g.gain];
+    chain.reduce((a, b) => (a.connect(b), b));
+    g.wired = key;
+  },
