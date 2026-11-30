@@ -139,3 +139,82 @@ class PlaybackService : MediaSessionService() {
             }
         }
     }
+
+    private fun tick(player: ExoPlayer) {
+        val prefs = applicationContext.app.playback
+        var vol = 1f
+        val fadeMs = prefs.settings.value.fadeSeconds * 1000L
+        val dur = player.duration
+        if (fadeMs > 0 && dur != C.TIME_UNSET && dur > fadeMs * 3) {
+            val pos = player.currentPosition
+            // Fade in only when the song started by itself (not after you skip or seek mid-song).
+            val fadeIn = if (autoStarted) (pos.toFloat() / fadeMs) else 1f
+            val hasNext = player.hasNextMediaItem() || player.repeatMode != Player.REPEAT_MODE_OFF
+            val fadeOut = if (hasNext) ((dur - pos).toFloat() / fadeMs) else 1f
+            vol = minOf(1f, fadeIn, fadeOut).coerceIn(0f, 1f)
+            if (pos > fadeMs) autoStarted = false
+        }
+        val sleep = prefs.sleep.value
+        if (sleep.untilMs > 0) {
+            val left = sleep.untilMs - System.currentTimeMillis()
+            if (left <= 0) {
+                player.pause()
+                prefs.cancelSleep()
+            } else if (left < 10_000) {
+                vol = minOf(vol, left / 10_000f)
+            }
+        }
+        if (player.volume != vol) player.volume = vol
+    }
+
+    /** True from an automatic move to the next song until its fade-in finishes. */
+    private var autoStarted = false
+    private var dp: DynamicsProcessing? = null
+    private var eq: Equalizer? = null
+    private var loud: LoudnessEnhancer? = null
+    private var fxSession = 0
+
+    /**
+     * Equalizer, preamp, limiter and volume booster for the player's audio session.
+     * Android 9+ gets DynamicsProcessing: our ten bands exactly, a preamp/boost stage and a peak limiter.
+     * Older phones (or if that fails) fall back to the phone's own equalizer plus LoudnessEnhancer for the boost.
+     */
+    private fun applyEq(sessionId: Int, s: PlaybackSettings) {
+        val eqOn = s.eqActive
+        if ((!eqOn && !s.boostActive) || sessionId == C.AUDIO_SESSION_ID_UNSET) {
+            try { dp?.enabled = false } catch (_: Throwable) {}
+            try { eq?.enabled = false } catch (_: Throwable) {}
+            try { loud?.enabled = false } catch (_: Throwable) {}
+            return
+        }
+        if (fxSession != sessionId) { releaseFx(); fxSession = sessionId }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && applyDynamics(sessionId, s, eqOn)) return
+        applyLegacy(sessionId, s, eqOn)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun applyDynamics(sessionId: Int, s: PlaybackSettings, eqOn: Boolean): Boolean = try {
+        val n = EQ_FREQS.size
+        val d = dp ?: DynamicsProcessing(
+            0, sessionId,
+            DynamicsProcessing.Config.Builder(DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, true, n, false, 0, false, 0, true)
+                .setPreferredFrameDuration(10f).build(),
+        ).also { dp = it }
+        val bands = DynamicsProcessing.Eq(true, true, n)
+        for (i in 0 until n) {
+            // each band covers up to halfway (in octaves) to the next one
+            val top = if (i == n - 1) 20000f else sqrt(EQ_FREQS[i] * EQ_FREQS[i + 1])
+            bands.setBand(i, DynamicsProcessing.EqBand(true, top, if (eqOn) s.eqGains[i] else 0f))
+        }
+        d.setPreEqAllChannelsTo(bands)
+        d.setInputGainAllChannelsTo((if (eqOn) s.eqPreamp else 0f) + s.boostDb)
+        val limit = s.boostActive || (eqOn && s.eqLimiter)
+        d.setLimiterAllChannelsTo(DynamicsProcessing.Limiter(true, limit, 0, 1f, 60f, 10f, -1f, 0f))
+        d.enabled = true
+        try { eq?.enabled = false; loud?.enabled = false } catch (_: Throwable) {}
+        true
+    } catch (_: Throwable) {
+        try { dp?.release() } catch (_: Throwable) {}
+        dp = null
+        false
+    }
