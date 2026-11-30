@@ -1917,3 +1917,75 @@ const Account = {
     }
     store.set('user', u); // not saveUser(): that would start another sync
   },
+
+  async sync() {
+    if (!this.token || this.syncing) return;
+    this.syncing = true;
+    try {
+      const r = await fetch('api/sync', { method: 'PUT', headers: this.headers(), body: JSON.stringify({ data: this.toSync() }) });
+      if (r.status === 401) return this.forget();
+      if (!r.ok) return;
+      this.fromSync((await r.json()).data || {});
+      this.lastSync = Date.now();
+      S.mixes = recommend(); renderSidebar(); updateNowPlaying();
+      if (!/^#\/(search|upload)/.test(location.hash) && !$('.onboard')) render();
+    } catch { /* offline: try again later */ } finally { this.syncing = false; }
+  },
+
+  schedule() {
+    if (!this.token) return;
+    clearTimeout(this.t); this.t = setTimeout(() => this.sync(), 3000);
+  },
+
+  forget() {
+    this.token = ''; this.user = null; store.set('authToken', ''); store.set('authUser', null); this.renderBadge();
+  },
+
+  async signedIn(credential) {
+    try {
+      const r = await fetch('api/auth/google', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ credential, device: deviceId() }) });
+      const j = await r.json();
+      if (!r.ok) return toast(j.error || 'Sign-in failed');
+      this.token = j.token; this.user = j.user;
+      store.set('authToken', j.token); store.set('authUser', j.user);
+      $('#modal').hidden = true;
+      if (!$('#gate').hidden) { await this.sync(); location.reload(); return; }
+      toast(`Signed in as ${j.user.name}`);
+      this.renderBadge();
+      await this.sync();
+    } catch { toast('Sign-in failed. Check your connection.'); }
+  },
+
+  async signOut() {
+    try { await fetch('api/auth/me', { method: 'DELETE', headers: this.headers() }); } catch { /* still sign out here */ }
+    this.forget();
+    if (S.config.signInRequired) { location.reload(); return; }
+    toast('Signed out. Your library stays on this device.');
+  },
+
+  loadGis() {
+    return this.gis ||= new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+      s.onload = () => resolve(); s.onerror = () => reject(new Error('Google sign-in could not load.'));
+      document.head.append(s);
+    });
+  },
+
+  async renderButton(el, { theme = 'filled_black', width = 280 } = {}) {
+    try {
+      await this.loadGis();
+      google.accounts.id.initialize({ client_id: S.config.googleClientId, callback: r => this.signedIn(r.credential), ux_mode: 'popup', auto_select: false });
+      google.accounts.id.renderButton(el, { theme, size: 'large', shape: 'pill', text: 'continue_with', width });
+    } catch (e) { el.textContent = e.message; }
+  },
+
+  initial(u) { return esc((u?.name || '?').trim().charAt(0).toUpperCase()); },
+
+  badgeHtml() {
+    if (!this.enabled) return '';
+    const u = this.user;
+    return u
+      ? `<button class="acct" data-act="account" aria-label="Account: ${esc(u.name)}">${u.picture ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer">` : this.initial(u)}</button>`
+      : '<button class="acct signin" data-act="account">Sign in</button>';
+  },
