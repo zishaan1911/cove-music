@@ -1,0 +1,20 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+*.apk
+
+# Google service-account key bundled into the APK. Never commit.
+app/src/main/assets/service_account.json
+
+# Vercel
+webapp/public/
+webapp/.vercel/
+.vercel/
+
+# Python
+__pycache__/
+*.pyc
