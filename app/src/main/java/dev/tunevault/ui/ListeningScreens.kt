@@ -389,3 +389,54 @@ private fun RankedBars(rows: List<Pair<String, Int>>, keepOrder: Boolean = false
         }
     }
 }
+
+private class Stats(
+    val title: String,
+    val plays: Int,
+    val minutes: Int,
+    val songsHeard: Int,
+    val artistsHeard: Int,
+    val topArtist: String?,
+    val topSongs: List<Pair<Song, Int>>,
+    val topArtists: List<Pair<String, Int>>,
+    val topGenres: List<Pair<String, Int>>,
+    val timeOfDay: List<Pair<String, Int>>,
+)
+
+/** Everything comes from the play history kept on this device (and synced, if you're signed in). */
+private fun computeStats(history: List<Pair<String, Long>>, songMap: Map<String, Song>, period: Period): Stats {
+    val cal = Calendar.getInstance()
+    val year = cal.get(Calendar.YEAR)
+    val monthName = cal.getDisplayName(Calendar.MONTH, Calendar.LONG, java.util.Locale.getDefault()) ?: ""
+    cal.set(Calendar.DAY_OF_MONTH, 1); cal.set(Calendar.HOUR_OF_DAY, 0); cal.set(Calendar.MINUTE, 0); cal.set(Calendar.SECOND, 0)
+    val monthStart = cal.timeInMillis / 1000
+    cal.set(Calendar.MONTH, Calendar.JANUARY)
+    val yearStart = cal.timeInMillis / 1000
+    val from = when (period) { Period.MONTH -> monthStart; Period.YEAR -> yearStart; Period.ALL -> 0L }
+    val events = history.filter { it.second >= from }.mapNotNull { (id, at) -> songMap[id]?.let { it to at } }
+
+    val bySong = events.groupingBy { it.first.id }.eachCount()
+    val byArtist = events.groupingBy { it.first.artist }.eachCount()
+    val byGenre = events.filter { it.first.genre.isNotBlank() }.groupingBy { it.first.genre }.eachCount()
+    val seconds = events.sumOf { (s, _) -> if (s.durationSec > 0) s.durationSec else 210.0 }
+    val hourCal = Calendar.getInstance()
+    val slots = IntArray(4)
+    for ((_, at) in events) {
+        hourCal.timeInMillis = at * 1000
+        val h = hourCal.get(Calendar.HOUR_OF_DAY)
+        slots[when (h) { in 5..11 -> 0; in 12..16 -> 1; in 17..21 -> 2; else -> 3 }]++
+    }
+    val topArtists = byArtist.entries.sortedByDescending { it.value }.take(5).map { it.key to it.value }
+    return Stats(
+        title = when (period) { Period.MONTH -> "$monthName $year"; Period.YEAR -> "Your $year so far"; Period.ALL -> "All time" },
+        plays = events.size,
+        minutes = (seconds / 60).toInt(),
+        songsHeard = bySong.size,
+        artistsHeard = byArtist.size,
+        topArtist = topArtists.firstOrNull()?.first,
+        topSongs = bySong.entries.sortedByDescending { it.value }.take(10).mapNotNull { e -> songMap[e.key]?.let { it to e.value } },
+        topArtists = topArtists,
+        topGenres = byGenre.entries.sortedByDescending { it.value }.take(5).map { it.key to it.value },
+        timeOfDay = listOf("Morning" to slots[0], "Afternoon" to slots[1], "Evening" to slots[2], "Night" to slots[3]),
+    )
+}
