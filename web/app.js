@@ -51,6 +51,7 @@ const IC = {
   chart: s => svg('<path d="M5 20V11M12 20V5M19 20v-6"/>', { size: s, sw: 2.4 }),
   eq: s => svg('<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>', { size: s }),
   plus: s => svg('<path d="M12 5v14M5 12h14"/>', { size: s, sw: 2.4 }),
+  share: s => svg('<path d="M12 3.5v11M7.5 8 12 3.5 16.5 8"/><path d="M8 11H6.5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H16"/>', { size: s }),
   together: s => svg('<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c1-3.3 3.4-5 6.5-5s5.5 1.7 6.5 5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.5.1 4.2 1.6 5 4.4"/>', { size: s }),
 };
 
@@ -110,6 +111,7 @@ async function loadLibrary() {
       albumKey: owner + '\u001f' + album, track: s.track || 0, disc: s.disc || 0,
       duration: s.duration || 0, art: s.art || null, genre: s.genre || '', year: s.year || 0,
       addedAt: s.added || i, lyrics: s.lyrics || null, lang: s.lang || 'Other', size: s.size || 0,
+      lead: s.lead || 0, trail: s.trail || 0, // seconds of silence at each end, skipped so songs follow on with no break
     };
   });
   S.songs = songs;
@@ -263,7 +265,8 @@ function loadCurrent(autoplay, startAt = 0) {
   if (!Listen.crossing) Listen.stopTail(); // you skipped or picked a song: the old one stops now
   Listen.crossing = false;
   audio.src = fileUrl(s.id);
-  if (startAt) audio.addEventListener('loadedmetadata', () => { audio.currentTime = startAt; }, { once: true });
+  const from = startAt || s.lead;
+  if (from) audio.addEventListener('loadedmetadata', () => { audio.currentTime = from; }, { once: true });
   if (autoplay) {
     audio.play().catch(() => {});
     recordPlay(s.id);
@@ -294,7 +297,7 @@ function next(auto = false) {
   }
   Listen.autoStarted = auto;
   Together.kind = auto ? 'auto' : 'user';
-  if (auto && S.repeat === 2) { audio.currentTime = 0; audio.play(); return; }
+  if (auto && S.repeat === 2) { audio.currentTime = current()?.lead || 0; audio.play(); return; }
   if (S.pos + 1 >= S.order.length) {
     if (S.repeat === 1) S.pos = 0;
     else { audio.pause(); audio.currentTime = 0; updatePlayButton(); return; }
@@ -610,7 +613,7 @@ const Listen = {
     if (this.tail.ready !== s.id) this.prepTail(s.id, audio.currentTime);
     const el = this.tail.el;
     try { el.currentTime = audio.currentTime; } catch {}
-    Object.assign(this.tail, { on: true, end: audio.duration, startedAt: Date.now() });
+    Object.assign(this.tail, { on: true, end: this.endAt(), startedAt: Date.now() });
     el.play().catch(() => this.stopTail());
     this.crossing = true; // tells loadCurrent not to stop the old song
     next(true);
@@ -619,14 +622,35 @@ const Listen = {
     if (this.tail.el && !this.tail.el.paused) this.tail.el.pause();
     Object.assign(this.tail, { on: false, ready: '' });
   },
+  // Where the music ends: the file's end, less any silence after it.
+  endAt() { const d = audio.duration; return isFinite(d) ? Math.max(1, d - (current()?.trail || 0)) : d; },
+  // Songs follow on with no break: the next one's start is fetched early (kept by the songs cache), and the
+  // silence at the end of this one is skipped by moving on exactly when the music stops.
+  gapless(t, d) {
+    const s = current(); if (!s || audio.paused || !isFinite(d)) return;
+    const left = (d - t) / (audio.playbackRate || 1);
+    const nextId = S.queue[S.order[S.pos + 1]];
+    if (S.config.mode === 'web' && nextId && left < 25 && this.prefetched !== nextId) {
+      this.prefetched = nextId;
+      fetch(fileUrl(nextId), { headers: { range: 'bytes=0-262143' }, credentials: 'same-origin' }).then(r => r.arrayBuffer()).catch(() => {});
+    }
+    if (s.trail > 0 && left < 0.4 && this.endFor !== s.id) {
+      this.endFor = s.id;
+      setTimeout(() => {
+        if (current() === s && !audio.paused && !this.crossing && this.endAt() - audio.currentTime < 0.12) next(true);
+        else this.endFor = '';
+      }, Math.max(0, left * 1000 - 20));
+    }
+  },
   tick() {
-    const fade = this.prefs.fade, d = audio.duration, t = audio.currentTime;
+    const fade = this.prefs.fade, d = this.endAt(), t = audio.currentTime;
+    this.gapless(t, d);
     const hasNext = S.pos + 1 < S.order.length || S.repeat === 1;
     // iPhone can't change volume from code, so it only crossfades through the equalizer's gain stages.
     const canCross = fade > 0 && hasNext && S.repeat !== 2 && !this.sleep.endOfSong && (!IOS_DEVICE || this.graph);
     let vMain = 1;
     if (fade > 0 && isFinite(d) && d > fade * 3) {
-      const fadeIn = this.autoStarted ? t / fade : 1;
+      const fadeIn = this.autoStarted ? (t - (current()?.lead || 0)) / fade : 1;
       const fadeOut = !canCross && (hasNext || S.repeat === 2) ? (d - t) / fade : 1; // the old way, when songs can't overlap
       vMain = Math.max(0, Math.min(1, fadeIn, fadeOut));
       if (t > fade) this.autoStarted = false;
@@ -640,7 +664,7 @@ const Listen = {
     if (this.tail.on) {
       const el = this.tail.el;
       vTail = fade > 0 ? Math.max(0, Math.min(1, (this.tail.end - el.currentTime) / fade)) : 0;
-      if (el.ended || (el.paused && Date.now() - this.tail.startedAt > 1500)) this.stopTail();
+      if (el.ended || el.currentTime >= this.tail.end || (el.paused && Date.now() - this.tail.startedAt > 1500)) this.stopTail();
     }
     let sleepV = 1;
     if (this.sleep.until) {
@@ -1225,6 +1249,7 @@ function openSongMenu(s, e, playlistId) {
     ['Add to queue', () => addToQueue(s)],
     ['Play similar', () => playSimilar(s)],
     ['Add to playlist…', () => pickPlaylist(s)],
+    ['Share…', () => shareSong(s, current() === s ? audio.currentTime : 0)],
     [liked(s.id) ? 'Remove from Liked songs' : 'Add to Liked songs', () => toggleLike(s.id)],
   ];
   if (playlistId) items.push(['Remove from this playlist', () => {
@@ -1352,6 +1377,7 @@ function renderNow() {
     <button class="grab" data-close-now aria-label="Close Now Playing"></button>
     <div class="big-art">${art(s.art, s.album)}</div>
     <div class="info"><div class="tx"><h2>${esc(s.title)}</h2><a href="#/artist/${encodeURIComponent(s.artist)}" data-close-now>${esc(s.artist)}</a></div>
+      <button class="round" id="now-share" aria-label="Share">${IC.share(18)}</button>
       <button class="round" id="now-like" aria-label="${liked(s.id) ? 'Unlike' : 'Like'}">${liked(s.id) ? IC.heart(18) : IC.heartO(18)}</button></div>
     <div class="scrub"><input type="range" id="now-seek" min="0" max="1000" value="0" aria-label="Position"><div class="times"><span id="now-pos">0:00</span><span id="now-left">-0:00</span></div></div>
     <div class="transport"><button id="now-prev" aria-label="Previous">${IC.prev(40)}</button><button id="now-play" aria-label="Play"></button><button id="now-next" aria-label="Next">${IC.next(40)}</button></div>
@@ -1359,6 +1385,7 @@ function renderNow() {
       <button id="now-queue" aria-label="Up Next">${IC.queue(22)}</button><button id="now-sleep" aria-label="Sleep timer" class="${Listen.sleepActive() ? 'on' : ''}">${IC.moon(22)}</button><button id="now-together" aria-label="Listen together" class="${Together.code ? 'on' : ''}">${IC.together(22)}</button><button id="now-repeat" aria-label="Repeat">${S.repeat === 2 ? IC.repeat1(22) : IC.repeat(22)}</button></div>
   </div>`;
   $('#now-like').onclick = () => toggleLike(s.id);
+  $('#now-share').onclick = () => shareSong(s, audio.currentTime);
   $('#now-prev').onclick = prev;
   $('#now-next').onclick = () => next();
   $('#now-play').onclick = togglePlay;
@@ -2140,6 +2167,48 @@ const Account = {
   },
 };
 
+// ---------------------------------------------------------------- share a song, from a moment in it
+// The link opens Cove (web or the Android app) and plays the song from that point, then similar songs.
+const momentLink = (s, at) => `${location.origin}${location.pathname.replace(/[^/]*$/, '')}moment?s=${encodeURIComponent(s.id)}${at >= 1 ? `&t=${Math.floor(at)}` : ''}`;
+function shareSong(s, at = 0) {
+  at = Math.max(0, Math.floor(at || 0));
+  modal(`<h3>Share</h3><div class="share-song">${art(s.art, s.album)}<div><b>${esc(s.title)}</b><span>${esc(s.artist)}</span></div></div>
+    <label class="share-at"><input type="checkbox" id="sh-at" ${at >= 5 ? 'checked' : ''}> Start at <input type="text" id="sh-time" value="${fmt(at)}" inputmode="numeric" aria-label="Start time"></label>
+    <p class="set-note" style="margin:6px 0 0">Friends need to be signed in to Cove to play it.</p>
+    <div class="btns"><button class="btn ghost" data-close>Cancel</button>${navigator.share ? '<button class="btn ghost" id="sh-copy">Copy link</button><button class="btn primary" id="sh-go">Share</button>' : '<button class="btn primary" id="sh-copy">Copy link</button>'}</div>`, m => {
+    const time = $('#sh-time', m), box = $('#sh-at', m);
+    time.oninput = () => (box.checked = true);
+    const link = () => {
+      const [a, b] = time.value.split(':').map(Number);
+      const t = b === undefined ? a : a * 60 + b;
+      return momentLink(s, box.checked && isFinite(t) ? t : 0);
+    };
+    $('#sh-copy', m).onclick = async () => {
+      try { await navigator.clipboard.writeText(link()); m.hidden = true; toast('Link copied'); } catch { toast(link()); }
+    };
+    const go = $('#sh-go', m);
+    if (go) go.onclick = async () => {
+      try { await navigator.share({ title: `${s.title} · ${s.artist}`, text: `Listen to ${s.title} by ${s.artist} on Cove`, url: link() }); m.hidden = true; } catch { /* cancelled */ }
+    };
+  });
+}
+// Opened from a shared link: /moment?s=<song id>&t=<seconds>
+function openMoment() {
+  if (!/\/moment$/.test(location.pathname)) return;
+  const q = new URLSearchParams(location.search), s = S.byId.get(q.get('s') || ''), at = Math.max(0, +q.get('t') || 0);
+  history.replaceState(null, '', location.pathname.replace(/moment$/, '') + '#/home');
+  if (!s) return toast("That song isn't in the library anymore");
+  const play = () => {
+    const list = radio(s);
+    playList([s, ...list.filter(x => x !== s)]);
+    if (at) audio.addEventListener('loadedmetadata', () => { audio.currentTime = at; }, { once: true });
+  };
+  modal(`<h3>Shared with you</h3><div class="share-song">${art(s.art, s.album)}<div><b>${esc(s.title)}</b><span>${esc(s.artist)}${at ? ` · from ${fmt(at)}` : ''}</span></div></div>
+    <div class="btns"><button class="btn ghost" data-close>Not now</button><button class="btn primary" id="mo-play">Play</button></div>`, m => {
+    $('#mo-play', m).onclick = () => { m.hidden = true; play(); };
+  });
+}
+
 // ---------------------------------------------------------------- listen together
 // Everyone in a session hears the same song at the same moment. The server keeps one shared record (the queue,
 // which song, playing or paused, and where in the song at what time); every device checks in every few seconds,
@@ -2390,6 +2459,7 @@ async function start() {
   addEventListener('hashchange', render);
   render();
   restoreSession();
+  openMoment();
   if (new URLSearchParams(location.search).has('onboarded')) S.user.onboarded = true; // used for screenshots/tests
   if (!S.user.onboarded && S.songs.length) showOnboarding();
   if (S.config.canUpload) pollJobs();
