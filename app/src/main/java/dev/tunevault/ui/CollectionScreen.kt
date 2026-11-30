@@ -73,3 +73,66 @@ private data class Collection(
     val saveable: Boolean = false,
     val emptyText: String = "No songs here yet. Use ⋮ → Add to playlist on any song.",
 )
+
+/** Album, artist, playlist, mix, Liked songs, Recently added, Most played, Downloaded or All songs. */
+@Composable
+fun CollectionScreen(type: String, key: String) {
+    val app = rememberApp()
+    val nav = LocalNav.current
+    val ctx = LocalContext.current
+    val songs by app.library.songs.collectAsStateWithLifecycle()
+    val songMap by app.library.songMap.collectAsStateWithLifecycle()
+    val user by app.library.user.collectAsStateWithLifecycle()
+    val mixes by app.library.mixes.collectAsStateWithLifecycle()
+    val downloads by app.downloads.status.collectAsStateWithLifecycle()
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+
+    val c: Collection? = remember(type, key, songs, songMap, user, mixes, downloads) {
+        when (type) {
+            "album" -> songs.filter { it.albumKey == key }.sortedWith(songOrderInAlbum).takeIf { it.isNotEmpty() }?.let { s ->
+                Collection(s[0].album, "Album · ${s[0].albumOwner} · ${s.size} songs", s, s.firstNotNullOfOrNull { it.artPath }, numbered = true)
+            }
+            "artist" -> songs.filter { it.artist == key }.takeIf { it.isNotEmpty() }?.let { s ->
+                Collection(key, "Artist · ${s.size} songs", s, s.firstNotNullOfOrNull { it.artPath }, circle = true)
+            }
+            "playlist" -> user.playlists.firstOrNull { it.id == key }?.let { p ->
+                val s = p.songIds.mapNotNull { songMap[it] }
+                Collection(p.name, "Playlist · ${s.size} songs", s, s.firstNotNullOfOrNull { it.artPath }, playlistId = p.id)
+            }
+            "mix" -> mixes.firstOrNull { it.id == key }?.let { m ->
+                Collection(m.title, "Made for you · ${m.subtitle}", m.songs, m.artPath, saveable = true)
+            }
+            "liked" -> user.liked.mapNotNull { songMap[it] }.let { s ->
+                Collection("Liked songs", "${s.size} songs", s, null, liked = true,
+                    emptyText = "Songs you like will show up here. Tap ♥ on the player or use ⋮ on a song.")
+            }
+            "added" -> songs.newestFirst().take(200).let { s ->
+                Collection("Recently added", "Your newest ${s.size} songs", s, s.firstNotNullOfOrNull { it.artPath }, saveable = true)
+            }
+            "top" -> songs.mostPlayed(user.plays).take(100).let { s ->
+                Collection("Most played", "Your top ${s.size} songs", s, s.firstNotNullOfOrNull { it.artPath }, saveable = true,
+                    emptyText = "Play some music and your favourites will show up here.")
+            }
+            "downloaded" -> songs.filter { downloads[it.id] == DownloadStatus.DONE }.let { s ->
+                Collection("Downloaded", "${s.size} songs on this phone", s, s.firstNotNullOfOrNull { it.artPath },
+                    emptyText = "Nothing downloaded yet. Use the download button on an album or playlist.")
+            }
+            else -> Collection("All songs", "${songs.size} songs", songs, null)
+        }
+    }
+
+    if (c == null) {
+        Column(Modifier.fillMaxSize().padding(16.dp)) {
+            IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Text("This isn't in your library any more.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+
+    // Download state for the whole list
+    val doneCount = c.songs.count { downloads[it.id] == DownloadStatus.DONE }
+    val activeCount = c.songs.count { downloads[it.id] == DownloadStatus.QUEUED || downloads[it.id] == DownloadStatus.DOWNLOADING }
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
