@@ -80,3 +80,52 @@ async function songPiece(e, id) {
     }
     s.pieces = s.pieces.filter(p => p !== piece); // went missing (storage cleared); fetch it again
   }
+  const r = await fetch(req);
+  if ((r.status === 200 || r.status === 206) && m.budget > 0) e.waitUntil(store(id, r.clone(), start).catch(() => {}));
+  return r;
+}
+
+async function store(id, r, start) {
+  const m = await loadMeta();
+  const buf = await r.arrayBuffer();
+  if (!buf.byteLength) return;
+  let a = 0, b = buf.byteLength - 1, total = buf.byteLength;
+  const cr = /bytes (\d+)-(\d+)\/(\d+)/.exec(r.headers.get('content-range') || '');
+  if (cr) [a, b, total] = [+cr[1], +cr[2], +cr[3]];
+  else if (r.status === 206) return;
+  const s = m.songs[id] || (m.songs[id] = { total, type: r.headers.get('content-type') || 'audio/ogg', pieces: [], bytes: 0, plays: start === 0 ? 1 : 0, last: Date.now() });
+  if (s.pieces.some(([x, y]) => x <= a && b <= y)) return; // already have these bytes
+  const c = await caches.open(AUDIO);
+  await c.put(pieceKey(id, a), new Response(buf));
+  const old = s.pieces.find(p => p[0] === a);
+  if (old) { s.bytes -= old[1] - old[0] + 1; s.pieces = s.pieces.filter(p => p !== old); }
+  s.pieces.push([a, b]); s.bytes += b - a + 1; s.total = total;
+  await evict(m, id);
+  saveMeta();
+}
+
+async function evict(m, keep) {
+  if (used(m) <= m.budget) return;
+  const c = await caches.open(AUDIO);
+  const order = Object.entries(m.songs).filter(([id]) => id !== keep).sort((x, y) => keepScore(x[1]) - keepScore(y[1]));
+  for (const [id, s] of order) {
+    if (used(m) <= m.budget * 0.9) break;
+    await Promise.all(s.pieces.map(p => c.delete(pieceKey(id, p[0]))));
+    delete m.songs[id];
+  }
+}
+
+// ---- settings from the page: { type: 'audio-budget', budget } | { type: 'audio-clear' } | { type: 'audio-usage' }
+self.addEventListener('message', e => e.waitUntil((async () => {
+  const m = await loadMeta();
+  const d = e.data || {};
+  if (d.type === 'audio-budget') { m.budget = Math.max(0, +d.budget || 0); await evict(m, null); if (!m.budget) await clearAll(m); saveMeta(); }
+  if (d.type === 'audio-clear') { await clearAll(m); saveMeta(); }
+  const full = Object.values(m.songs).filter(s => s.bytes >= s.total).length;
+  e.ports[0]?.postMessage({ budget: m.budget, used: used(m), songs: Object.keys(m.songs).length, full });
+})()));
+
+async function clearAll(m) {
+  await caches.delete(AUDIO);
+  m.songs = {};
+}
