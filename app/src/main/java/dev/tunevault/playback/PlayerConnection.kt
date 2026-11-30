@@ -148,3 +148,76 @@ class PlayerConnection(
             upNext = songs.drop(1).take(8).mapIndexed { i, x -> QueueEntry(i + 1, x.id, x.title, x.artist) },
         )
     }
+
+    private fun withController(block: (MediaController) -> Unit) {
+        if (demo) {
+            _state.update { it.copy(isPlaying = !it.isPlaying) } // only play/pause does anything in demo mode
+            return
+        }
+        val c = controller
+        if (c != null) block(c) else {
+            pending += block
+            connect()
+        }
+    }
+
+    // ---- Commands ----
+
+    fun play(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
+        if (songs.isEmpty() || demo) return
+        val cfg = settings.config.value
+        val items = songs.map { it.toMediaItem(cfg) }
+        withController { c ->
+            c.shuffleModeEnabled = shuffle
+            val start = if (shuffle) Random.nextInt(items.size) else startIndex.coerceIn(0, items.lastIndex)
+            c.setMediaItems(items, start, 0)
+            c.prepare()
+            c.play()
+        }
+        _state.update { it.copy(error = null) }
+    }
+
+    fun playNext(song: Song) = withController { c ->
+        if (c.mediaItemCount == 0) play(listOf(song))
+        else c.addMediaItem(c.currentMediaItemIndex + 1, song.toMediaItem(settings.config.value))
+    }
+
+    fun addToQueue(song: Song) = withController { c ->
+        if (c.mediaItemCount == 0) play(listOf(song))
+        else c.addMediaItem(song.toMediaItem(settings.config.value))
+    }
+
+    /** Pauses if something is playing; never starts a connection just for this. */
+    fun pauseIfPlaying() { controller?.let { if (it.isPlaying) it.pause() } }
+
+    fun togglePlay() = withController { c ->
+        if (c.isPlaying) c.pause() else {
+            if (c.playbackState == Player.STATE_IDLE) c.prepare()
+            if (c.playbackState == Player.STATE_ENDED) c.seekToDefaultPosition(0)
+            c.play()
+        }
+    }
+
+    fun next() = withController { c ->
+        c.seekToNext()
+        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+        c.play()
+    }
+
+    fun previous() = withController { c ->
+        c.seekToPrevious()
+        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+    }
+
+    fun seekTo(ms: Long) = withController { c ->
+        c.seekTo(ms)
+        _state.update { it.copy(positionMs = ms) }
+    }
+
+    fun jumpTo(index: Int) = withController { c ->
+        c.seekToDefaultPosition(index)
+        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+        c.play()
+    }
+
+    fun removeFromQueue(index: Int) = withController { it.removeMediaItem(index) }
