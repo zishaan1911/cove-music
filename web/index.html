@@ -73,3 +73,23 @@
         <button class="icon" id="btn-next-m" aria-label="Next"></button>
       </div>
     </footer>
+
+    <nav class="tabbar glass" id="tabbar" aria-label="Main">
+      <a href="#/home" data-nav="home"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.2v7.6c0 .5.5.8 1 .5l5.9-3.8c.4-.3.4-.8 0-1.1L11 7.7c-.5-.3-1 0-1 .5z" fill="currentColor" stroke="none"/></svg>Listen Now</a>
+      <a href="#/library" data-nav="library"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3.5" width="5" height="17" rx="1.5"/><rect x="10" y="3.5" width="5" height="17" rx="1.5"/><path d="m17.2 5.2 3.6 14.2"/></svg>Library</a>
+      <a href="#/search" data-nav="search"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.6-4.6"/></svg>Search</a>
+    </nav>
+  </div>
+
+  <div id="now" class="now" hidden></div>
+  <div id="drop-overlay" class="drop-overlay" hidden><div>Drop zips or songs to upload them</div></div>
+  <div id="menu" class="menu glass" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+  <div id="install" class="install glass" role="dialog" aria-label="Install Cove" hidden></div>
+  <div id="modal" class="modal" hidden></div>
+  <div id="gate" class="gate" hidden></div>
+
+  <audio id="audio" preload="auto"></audio>
+  <script src="app.js?v=202611301100"></script>
+</body>
+</html>
