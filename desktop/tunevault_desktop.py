@@ -857,3 +857,100 @@ def make_handler(source, jobs: Jobs, state: dict, as_web: bool = False, fetcher:
                 if SPOTIFY_URL.match(url_) or isinstance(source, DemoSource):
                     queued += fetcher.add(str(it.get("id", ""))[:40] or uuid.uuid4().hex[:16], url_, str(it.get("title", ""))[:120])
             return self._json({**fetcher.public(), "queued": queued})
+
+        def _delete_songs(self):
+            """Owner only (the desktop app, never the web mode): delete songs from the library."""
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            body = self.rfile.read(length) if length else b""
+            if as_web:
+                return self._json({"error": "owner only"}, 403)
+            if jobs.busy:
+                return self._json({"error": "Wait for the upload to finish, then try again."}, 409)
+            try:
+                ids = [str(i) for i in json.loads(body or b"{}").get("ids", [])][:5000]
+            except (ValueError, AttributeError):
+                return self._json({"error": "bad request"}, 400)
+            if not ids:
+                return self._json({"removed": 0, "binFailed": 0})
+            with jobs.index_lock:
+                try:
+                    return self._json(source.delete(ids))
+                except Exception as ex:  # counts and friendly text only, never song names
+                    return self._json({"error": friendly_error(ex)}, 502)
+
+        def _relay(self, extra_headers=None):
+            """Passes sign-in and sync requests through to the TuneVault web server."""
+            import urllib.error
+            import urllib.request
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            body = self.rfile.read(length) if length else None
+            headers = {k: v for k, v in self.headers.items() if k.lower() in ("authorization", "content-type")}
+            headers.update(extra_headers or {})
+            req = urllib.request.Request(SYNC_SERVER + self.path, data=body, method=self.command, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return self._send(r.status, r.read(), r.headers.get("Content-Type", "application/json"))
+            except urllib.error.HTTPError as e:
+                return self._send(e.code, e.read(), e.headers.get("Content-Type", "application/json"))
+            except Exception:
+                return self._json({"error": "Can't reach the Cove server. Check your connection."}, 502)
+
+        def do_PATCH(self):
+            if urlparse(self.path).path == "/api/requests":
+                return self._requests()
+            self._send(404, b"")
+
+        def do_PUT(self):
+            if urlparse(self.path).path == "/api/sync":
+                return self._relay()
+            self._send(404, b"")
+
+        def do_DELETE(self):
+            if urlparse(self.path).path.startswith("/api/auth/"):
+                return self._relay()
+            if urlparse(self.path).path == "/api/requests":
+                return self._requests()
+            if urlparse(self.path).path == "/api/admin":
+                return self._admin()
+            self._send(404, b"")
+
+        def do_POST(self):
+            url = urlparse(self.path)
+            if url.path.startswith("/api/auth/"):
+                return self._relay()
+            if url.path == "/api/requests":
+                return self._requests()
+            if url.path == "/api/songs/delete":
+                return self._delete_songs()
+            if url.path == "/api/fetch":
+                return self._fetch()
+            q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            if url.path == "/api/upload":
+                name = Path(q.get("name", "upload.zip")).name  # never trust paths from the page
+                length = int(self.headers.get("Content-Length", 0))
+                target_dir = jobs.incoming / (Path(q["batch"]).name if q.get("batch") else uuid.uuid4().hex[:8])
+                target_dir.mkdir(parents=True, exist_ok=True)
+                target = target_dir / name
+                with open(target, "wb") as out:
+                    left = length
+                    while left > 0:
+                        b = self.rfile.read(min(1 << 20, left))
+                        if not b:
+                            break
+                        out.write(b)
+                        left -= len(b)
+                if not q.get("batch"):
+                    jobs.add(target, name)
+                return self._json({"ok": True})
+            if url.path == "/api/upload/commit":
+                d = jobs.incoming / Path(q.get("batch", "")).name
+                if not d.is_dir():
+                    return self._json({"error": "nothing received"}, 400)
+                jobs.add(d, q.get("label", "Songs"))
+                return self._json({"ok": True})
+            self._send(404, b"")
+
+    return Handler
+
+
+# ---------------------------------------------------------------- window
