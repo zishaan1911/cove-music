@@ -247,3 +247,85 @@ def friendly_error(ex: Exception) -> str:
 
 class Jobs:
     """Uploads run one at a time in the background; the window polls their progress."""
+
+    def __init__(self, source):
+        self.source = source
+        self.items: list[dict] = []
+        self.q: queue.Queue = queue.Queue()
+        self.index_lock = threading.Lock()  # uploads and deletes both rewrite the library index
+        self.incoming = HOME / "incoming"
+        self.incoming.mkdir(parents=True, exist_ok=True)
+        # Zips left over from last time (the app was closed or got stuck) are picked up again, not thrown away.
+        for batch in sorted(self.incoming.iterdir(), key=lambda d: d.stat().st_mtime):
+            items = list(batch.iterdir()) if batch.is_dir() else []
+            if not items:
+                shutil.rmtree(batch, ignore_errors=True) if batch.is_dir() else batch.unlink(missing_ok=True)
+                continue
+            if all(i.suffix.lower() == ".zip" for i in items):
+                for item in items:
+                    self.add(item, item.name)
+            else:  # a batch of loose song files
+                self.add(batch, "Songs")
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    @property
+    def busy(self) -> bool:
+        return any(j["status"] not in ("done", "error") for j in self.items)
+
+    def add(self, path: Path, name: str, on_done=None) -> dict:
+        job = {"id": uuid.uuid4().hex[:8], "name": name, "status": "queued", "total": 0, "total_new": 0,
+               "duplicates": 0, "done": 0, "uploaded": 0, "before_mb": 0, "after_mb": 0, "path": str(path), "on_done": on_done}
+        self.items.append(job)
+        self.q.put(job)
+        return job
+
+    def public(self) -> list[dict]:
+        return [{k: v for k, v in j.items() if k not in ("path", "on_done")} for j in self.items[-20:]]
+
+    def _worker(self):
+        while True:
+            job = self.q.get()
+            job["status"] = "checking"
+
+            def emit(e, job=job):
+                t = e["type"]
+                if t == "plan":
+                    job.update(total=e["total"], total_new=e["new"], duplicates=e["duplicates"],
+                               status="uploading" if e["new"] else "checking")
+                elif t == "details":
+                    job.update(status="details", details_done=e["done"], details_total=e["total"])
+                elif t == "progress":
+                    job.update(done=e["done"], status="uploading")
+                elif t == "song_failed":
+                    job.update(failed=e.get("failed", 0))
+                elif t == "zip_done":
+                    job.update(uploaded=e.get("uploaded", 0), before_mb=e.get("before_mb", 0), after_mb=e.get("after_mb", 0),
+                               failed=e.get("failed", 0))
+            try:
+                with self.index_lock:
+                    self.source.upload([Path(job["path"])], emit)
+                job["status"] = "done"
+                if hasattr(self.source, "library"):
+                    self.source.library(force=True)
+            except Exception as ex:  # shown in the window; never includes file paths or song names
+                job.update(status="error", error=friendly_error(ex))
+            finally:
+                if job.get("on_done"):
+                    try:
+                        job["on_done"](job)
+                    except Exception:
+                        pass
+                p = Path(job["path"])
+                shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+                # Remove the now-empty batch folder too.
+                try:
+                    if p.parent != self.incoming and not any(p.parent.iterdir()):
+                        p.parent.rmdir()
+                except OSError:
+                    pass
+
+
+# ---------------------------------------------------------------- song requests -> library
+
+SPOTIFY_URL = __import__("re").compile(r"^https://(open\.spotify\.com/(intl-[a-z-]+/)?(track|album|playlist|artist)/[A-Za-z0-9]{10,40}|spotify\.link/[A-Za-z0-9]{4,40})")
+
