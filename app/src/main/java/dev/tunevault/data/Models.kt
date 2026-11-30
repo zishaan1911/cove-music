@@ -27,6 +27,8 @@ data class Song(
     val lyricsId: String? = null,
     /** Detected by the uploader ("Hindi", "English"...); blank when unknown, shown as "Other". */
     val language: String = "",
+    /** Every artist on the song, collaborations split apart (worked out when the library loads). */
+    @kotlinx.serialization.Transient val artists: List<String> = emptyList(),
 )
 
 val Song.languageLabel: String get() = language.ifBlank { "Other" }
