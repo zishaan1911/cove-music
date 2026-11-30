@@ -1,5 +1,6 @@
 package dev.tunevault
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -15,6 +16,7 @@ import dev.tunevault.data.Account
 import kotlinx.coroutines.launch
 import dev.tunevault.ui.AppRoot
 import dev.tunevault.ui.TuneVaultTheme
+import dev.tunevault.widget.FunWidgets
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,6 +49,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        FunWidgets.handle(this, intent) // opened from a widget: play its song or a surprise mix
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        FunWidgets.handle(this, intent)
     }
 
     override fun onStart() {

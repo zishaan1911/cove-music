@@ -1,5 +1,11 @@
 package dev.tunevault
 
+import dev.tunevault.widget.FunWidgets
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.FlowPreview
 import android.app.Application
 import android.content.Context
 import androidx.annotation.OptIn
@@ -27,6 +33,7 @@ import java.io.File
 import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(FlowPreview::class)
 class TuneVaultApp : Application(), ImageLoaderFactory {
     lateinit var settings: SettingsStore
         private set
@@ -88,6 +95,10 @@ class TuneVaultApp : Application(), ImageLoaderFactory {
         downloads = Downloads(this)
         playback = PlaybackPrefs(this)
         Account.init(this, library)
+        // Song of the Day and Stats widgets follow the library and your listening.
+        MainScope().launch {
+            combine(library.songs, library.user) { _, _ -> }.debounce(1500).collect { FunWidgets.refresh(this@TuneVaultApp) }
+        }
     }
 
     /** Album art loader that signs Google Drive requests (on Coil's background threads). */

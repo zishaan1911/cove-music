@@ -31,6 +31,7 @@ class NowPlayingWidget : AppWidgetProvider() {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString("title", title).putString("artist", artist).putBoolean("playing", playing).apply()
             render(context, title, artist, playing, art)
+            FunWidgets.vinyl(context, title, artist, playing, art)
         }
 
         private fun render(context: Context, title: String?, artist: String?, playing: Boolean, art: Bitmap?) {
