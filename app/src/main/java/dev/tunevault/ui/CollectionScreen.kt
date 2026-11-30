@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.tunevault.data.artistNames
 import dev.tunevault.data.Song
 import dev.tunevault.data.albumKey
 import dev.tunevault.data.albumOwner
@@ -95,7 +96,7 @@ fun CollectionScreen(type: String, key: String) {
             "album" -> songs.filter { it.albumKey == key }.sortedWith(songOrderInAlbum).takeIf { it.isNotEmpty() }?.let { s ->
                 Collection(s[0].album, "Album · ${s[0].albumOwner} · ${s.size} songs", s, s.firstNotNullOfOrNull { it.artPath }, numbered = true)
             }
-            "artist" -> songs.filter { it.artist == key }.takeIf { it.isNotEmpty() }?.let { s ->
+            "artist" -> songs.filter { key in it.artistNames }.takeIf { it.isNotEmpty() }?.let { s ->
                 Collection(key, "Artist · ${s.size} songs", s, s.firstNotNullOfOrNull { it.artPath }, circle = true)
             }
             "playlist" -> user.playlists.firstOrNull { it.id == key }?.let { p ->

@@ -57,7 +57,7 @@ class LibraryRepository(context: Context, private val settings: SettingsStore) {
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val artists: StateFlow<List<Artist>> = songs.map { list ->
-        list.groupBy { it.artist }.map { (name, s) ->
+        list.flatMap { s -> s.artistNames.map { it to s } }.groupBy({ it.first }, { it.second }).map { (name, s) ->
             Artist(
                 name = name,
                 artPath = s.firstNotNullOfOrNull { it.artPath },
@@ -74,7 +74,7 @@ class LibraryRepository(context: Context, private val settings: SettingsStore) {
     fun startDemo() {
         demo = true
         val s = DemoLibrary.songs()
-        _songs.value = s
+        _songs.value = withArtistNames(s)
         _user.value = DemoLibrary.user(s)
         _sync.value = SyncState.Done(s.size)
         _userLoaded.value = true
@@ -85,7 +85,7 @@ class LibraryRepository(context: Context, private val settings: SettingsStore) {
             runCatching {
                 if (libraryFile.exists()) {
                     val loaded = json.decodeFromString(ListSerializer(Song.serializer()), libraryFile.readText())
-                    if (!demo) _songs.value = loaded
+                    if (!demo) _songs.value = withArtistNames(loaded)
                 }
             }
             runCatching {
@@ -110,7 +110,7 @@ class LibraryRepository(context: Context, private val settings: SettingsStore) {
         scope.launch {
             _sync.value = try {
                 val (parsed, warning) = MusicSource.loadLibrary(cfg)
-                _songs.value = parsed
+                _songs.value = withArtistNames(parsed)
                 writeLock.withLock {
                     libraryFile.writeText(json.encodeToString(ListSerializer(Song.serializer()), parsed))
                 }
