@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Cove">
+  <title>Cove</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&amp;display=swap">
+  <link rel="stylesheet" href="app.css?v=202611301100">
+</head>
+<body class="idle">
+  <div id="app" class="app">
+    <nav class="sidebar" id="sidebar" aria-label="Main">
+      <div class="brand"><img src="icon.svg" alt=""> Cove</div>
+      <a href="#/home" data-nav="home"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.2v7.6c0 .5.5.8 1 .5l5.9-3.8c.4-.3.4-.8 0-1.1L11 7.7c-.5-.3-1 0-1 .5z" fill="currentColor" stroke="none"/></svg></span><span>Listen Now</span></a>
+      <a href="#/library" data-nav="library"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3.5" width="5" height="17" rx="1.5"/><rect x="10" y="3.5" width="5" height="17" rx="1.5"/><path d="m17.2 5.2 3.6 14.2"/></svg></span><span>Library</span></a>
+      <a href="#/search" data-nav="search"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.6-4.6"/></svg></span><span>Search</span></a>
+      <a href="#/upload" data-nav="upload" class="desktop-only"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg></span><span>Upload</span></a>
+      <a href="#/manage" data-nav="manage" class="desktop-only"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M4 12h10M4 18h7"/><path d="m15 16 2 2 4-4"/></svg></span><span>Manage Songs</span></a>
+      <a href="#/requests" data-nav="requests" class="desktop-only"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9l-4.5 3.5v-3.5H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"/><path d="M12 8.5v5M9.5 11h5"/></svg></span><span>Requests</span><span class="badge" hidden></span></a>
+      <a href="#/people" data-nav="people" class="desktop-only"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><path d="M15.5 5.2a3.3 3.3 0 0 1 0 6.6M18 14.8c1.8.6 3 2.2 3.5 4.7"/></svg></span><span>People &amp; Stats</span></a>
+      <div class="side-section">Playlists</div>
+      <a href="#/liked"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 20.5s-7.3-4.4-9.5-9.1C1 8.2 2.9 4.5 6.5 4.5c2.2 0 3.6 1.3 5.5 3.4 1.9-2.1 3.3-3.4 5.5-3.4 3.6 0 5.5 3.7 4 6.9-2.2 4.7-9.5 9.1-9.5 9.1z"/></svg></span><span>Liked Songs</span></a>
+      <div id="side-playlists"></div>
+      <button class="side-new" id="new-playlist">+ New Playlist</button>
+      <div id="side-account" class="side-account"></div>
+    </nav>
