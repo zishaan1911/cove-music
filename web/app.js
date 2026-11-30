@@ -1162,3 +1162,76 @@ async function renderPanel() {
   const p = $('#panel');
   if (!S.panel) return;
   const s = current();
+  if (S.panel === 'queue') {
+    const item = (id, k, now) => { const x = S.byId.get(id); return x ? `<div class="qitem${now ? ' now' : ''}" data-k="${k}" ${now ? '' : 'draggable="true"'}>
+      <div class="thumb">${art(x.art, x.album)}</div><div class="tx"><div>${esc(x.title)}</div><div>${esc(x.artist)}</div></div>
+      ${now ? '' : '<button class="icon" data-rm title="Remove">✕</button>'}</div>` : ''; };
+    const up = S.order.slice(S.pos + 1, S.pos + 101);
+    p.innerHTML = `<h3>Queue</h3><div class="side-section" style="margin-left:6px">Now playing</div>${s ? item(s.id, S.pos, true) : '<div class="empty">Nothing playing</div>'}
+      <div class="side-section" style="margin-left:6px">Next up${up.length > 1 ? ' · drag to reorder' : ''}</div>${up.map((qi, j) => item(S.queue[qi], S.pos + 1 + j)).join('') || '<div class="empty" style="padding:8px">Nothing queued</div>'}`;
+    p.onclick = e => {
+      const it = e.target.closest('.qitem'); if (!it || it.classList.contains('now')) return;
+      const k = +it.dataset.k;
+      if (e.target.closest('[data-rm]')) { S.order.splice(k, 1); saveSession(); return renderPanel(); }
+      S.pos = k; loadCurrent(true); renderPanel();
+    };
+    let from = null;
+    p.ondragstart = e => { const it = e.target.closest('.qitem'); from = it ? +it.dataset.k : null; };
+    p.ondragover = e => { if (from != null && e.target.closest('.qitem:not(.now)')) e.preventDefault(); };
+    p.ondrop = e => {
+      const it = e.target.closest('.qitem:not(.now)'); if (from == null || !it) return;
+      e.preventDefault(); const [m] = S.order.splice(from, 1); S.order.splice(+it.dataset.k, 0, m); from = null; saveSession(); renderPanel();
+    };
+    return;
+  }
+  // lyrics
+  p.onclick = e => { const l = e.target.closest('[data-t]'); if (l) audio.currentTime = +l.dataset.t; };
+  if (!s) { p.innerHTML = '<h3>Lyrics</h3><div class="empty">Nothing playing</div>'; return; }
+  if (!s.lyrics) { p.innerHTML = `<h3>Lyrics</h3><div class="empty">No lyrics for this song.</div>`; S.lyrics = null; return; }
+  p.innerHTML = '<h3>Lyrics</h3><div class="empty">Loading…</div>';
+  try {
+    const text = await (await api(fileUrl(s.lyrics))).text();
+    if (current()?.id !== s.id) return;
+    S.lyrics = parseLrc(text);
+    p.innerHTML = `<h3>Lyrics</h3><div class="lyrics${S.lyrics.synced ? '' : ' plain'}">${S.lyrics.lines.map(l =>
+      `<p ${S.lyrics.synced ? `data-t="${l.t}"` : ''}>${esc(l.text) || '♪'}</p>`).join('')}</div>`;
+    highlightLyrics();
+  } catch { p.innerHTML = '<h3>Lyrics</h3><div class="empty">Couldn\'t load the lyrics.</div>'; }
+}
+
+function parseLrc(text) {
+  const lines = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const stamps = [...raw.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+    if (!stamps.length) continue;
+    const words = raw.slice(stamps.at(-1).index + stamps.at(-1)[0].length).trim();
+    for (const m of stamps) lines.push({ t: +m[1] * 60 + +m[2] + (m[3] ? +('0.' + m[3]) : 0), text: words });
+  }
+  if (lines.length) return { synced: true, lines: lines.sort((a, b) => a.t - b.t) };
+  return { synced: false, lines: text.split(/\r?\n/).filter(l => !/^\[[a-z]+:.*\]$/i.test(l.trim())).map(text => ({ t: 0, text })) };
+}
+
+function highlightLyrics() {
+  if (!S.lyrics?.synced) return;
+  const t = audio.currentTime + 0.15; let cur = -1;
+  S.lyrics.lines.forEach((l, i) => { if (l.t <= t) cur = i; });
+  const ps = $$('#panel .lyrics p');
+  ps.forEach((p, i) => { p.classList.toggle('now', i === cur); p.classList.toggle('past', i < cur); });
+  if (cur >= 0 && cur !== highlightLyrics.last) { highlightLyrics.last = cur; ps[cur]?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+}
+
+// ---------------------------------------------------------------- Now Playing sheet
+// Rises from the player bar and goes back down the same way; tinted with the album's colours.
+function fillRange(el) { if (el) el.style.setProperty('--fill', `${(el.value - el.min) / (el.max - el.min) * 100}%`); }
+
+function openNow() {
+  if (!current()) return;
+  const n = $('#now'); n.hidden = false;
+  n.onclick = e => { if (e.target === n || e.target.closest('[data-close-now]')) closeNow(); };
+  renderNow();
+}
+function closeNow() { $('#now').hidden = true; $('#now').innerHTML = ''; }
+
+function renderNow() {
+  const s = current(), n = $('#now');
+  if (!s || n.hidden) return;
