@@ -648,3 +648,35 @@ class Fetcher:
                 owner_requests("PATCH", {"id": item["id"], "done": True, "added": added})
             except Exception:
                 item["note"] = "Added, but couldn't mark the request as done. Tick it yourself."
+
+    # -- automatic mode: pick up new requests every few minutes
+    def _auto(self):
+        time.sleep(20)
+        while True:
+            if self.settings.get("autoFetch") and not self.demo:
+                try:
+                    self.add_pending()
+                except Exception:
+                    pass
+            time.sleep(self.AUTO_EVERY)
+
+    def add_pending(self, manual: bool = False) -> int:
+        """Queues every request that isn't added yet (failed ones retry after a day, at most 3 times)."""
+        reqs = owner_requests("GET").get("requests", [])
+        self.drop_removed({r["id"] for r in reqs if not r.get("done")})
+        n = 0
+        for r in reversed(reqs):  # oldest first
+            if r.get("done") or r.get("kind") == "artist" or not SPOTIFY_URL.match(r.get("url", "")):
+                continue
+            tries, last = self.settings["fetchFailed"].get(r["id"], [0, 0])
+            if r["id"] in self.items and self.items[r["id"]]["status"] not in ("done", "error"):
+                continue
+            if not manual and (tries >= 3 or (tries and time.time() - last < 86400)):
+                continue
+            n += self.add(r["id"], r["url"], r.get("title", ""))
+        return n
+
+
+# ---------------------------------------------------------------- HTTP server
+
+def make_handler(source, jobs: Jobs, state: dict, as_web: bool = False, fetcher: Fetcher | None = None):
