@@ -67,3 +67,33 @@ class Downloads(private val context: Context) {
             DownloadService.sendAddDownload(context, TuneVaultDownloadService::class.java, request, false)
         }
     }
+
+    fun remove(songs: List<Song>) {
+        songs.forEach { DownloadService.sendRemoveDownload(context, TuneVaultDownloadService::class.java, it.id, false) }
+    }
+}
+
+/** Runs downloads in the background with a progress notification. */
+@OptIn(UnstableApi::class)
+class TuneVaultDownloadService : DownloadService(
+    FOREGROUND_NOTIFICATION_ID, DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL,
+    CHANNEL_ID, R.string.downloads_channel, 0,
+) {
+    private val helper by lazy { DownloadNotificationHelper(this, CHANNEL_ID) }
+
+    override fun getDownloadManager(): DownloadManager = applicationContext.app.downloadManager
+
+    override fun getScheduler(): Scheduler? = null
+
+    override fun getForegroundNotification(downloads: MutableList<Download>, notMetRequirements: Int): Notification =
+        helper.buildProgressNotification(
+            this, R.drawable.ic_download, null,
+            "Downloading ${downloads.size} ${if (downloads.size == 1) "song" else "songs"}",
+            downloads, notMetRequirements,
+        )
+
+    companion object {
+        private const val CHANNEL_ID = "downloads"
+        private const val FOREGROUND_NOTIFICATION_ID = 7001
+    }
+}
