@@ -141,3 +141,85 @@ def drive_service():
     http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=90))
     return build("drive", "v3", http=http, cache_discovery=False)
 
+
+def load_state() -> dict:
+    return json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+
+
+def save_state(state: dict) -> None:
+    STATE_FILE.write_text(json.dumps(state, indent=2))
+
+
+def ensure_folder(svc, state: dict) -> str:
+    fid = state.get("folder_id")
+    if fid:
+        try:
+            f = svc.files().get(fileId=fid, fields="id,trashed").execute(num_retries=5)
+            if not f.get("trashed"):
+                return fid
+        except HttpError:
+            pass
+    f = svc.files().create(
+        body={"name": FOLDER_NAME, "mimeType": "application/vnd.google-apps.folder"}, fields="id"
+    ).execute(num_retries=5)
+    state["folder_id"] = f["id"]
+    state.pop("index_id", None)
+    save_state(state)
+    print(f"Created the '{FOLDER_NAME}' folder in your Drive.")
+    return f["id"]
+
+
+def share_with_robot(svc, folder_id: str, state: dict) -> None:
+    robot = json.loads(ROBOT_FILE.read_text())["client_email"] if ROBOT_FILE.exists() else None
+    if not robot or state.get("shared_with") == robot:
+        return
+    svc.permissions().create(
+        fileId=folder_id, sendNotificationEmail=False,
+        body={"type": "user", "role": "reader", "emailAddress": robot},
+    ).execute(num_retries=5)
+    state["shared_with"] = robot
+    save_state(state)
+    print("Gave the app read-only access to the TuneVault folder.")
+
+
+def load_index(svc, state: dict) -> dict:
+    iid = state.get("index_id")
+    if iid:
+        try:
+            buf = io.BytesIO()
+            dl = MediaIoBaseDownload(buf, svc.files().get_media(fileId=iid))
+            done = False
+            while not done:
+                _, done = dl.next_chunk()
+            return json.loads(buf.getvalue().decode("utf-8"))
+        except HttpError:
+            state.pop("index_id", None)
+    return {"version": 1, "songs": [], "covers": {}}
+
+
+def save_index(svc, state: dict, folder_id: str, index: dict) -> None:
+    label_all(index["songs"])  # languages use the whole library as context, so recompute on every save
+    index["updated"] = int(time.time())
+    data = MediaIoBaseUpload(io.BytesIO(json.dumps(index, ensure_ascii=False).encode("utf-8")),
+                             mimetype="application/json", resumable=False)
+    iid = state.get("index_id")
+    if iid:
+        svc.files().update(fileId=iid, media_body=data).execute(num_retries=5)
+    else:
+        f = svc.files().create(body={"name": INDEX_NAME, "parents": [folder_id]}, media_body=data, fields="id").execute(num_retries=5)
+        state["index_id"] = f["id"]
+        save_state(state)
+
+
+def upload_file(svc, folder_id: str, path: Path, name: str, mime: str) -> str:
+    media = MediaFileUpload(str(path), mimetype=mime, resumable=True, chunksize=8 * 1024 * 1024)
+    for attempt in range(4):
+        try:
+            f = svc.files().create(body={"name": name, "parents": [folder_id]}, media_body=media, fields="id").execute(num_retries=5)
+            return f["id"]
+        except HttpError as e:
+            if attempt == 3 or e.resp.status not in (429, 500, 502, 503, 504):
+                raise
+            time.sleep(2 ** attempt * 3)
+    raise RuntimeError("upload failed")
+
