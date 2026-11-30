@@ -154,3 +154,16 @@ class PlaybackPrefs(context: Context) {
         val s = _settings.value
         save(s.copy(customPresets = s.customPresets.filterNot { it.name == name }, eqPreset = if (s.eqPreset == name) "Custom" else s.eqPreset))
     }
+
+    private fun save(s: PlaybackSettings) {
+        _settings.value = s
+        val custom = JSONArray(s.customPresets.map { JSONObject().put("name", it.name).put("g", JSONArray(it.gains.map(Float::toDouble))).put("p", it.preamp.toDouble()) })
+        prefs.edit().putInt("fade", s.fadeSeconds).putBoolean("eqOn", s.eqOn).putString("eqPreset", s.eqPreset)
+            .putString("eqGains", s.eqGains.joinToString(",")).putFloat("eqPreamp", s.eqPreamp)
+            .putBoolean("eqLimiter", s.eqLimiter).putInt("boostDb", s.boostDb).putString("eqCustom", custom.toString()).apply()
+    }
+
+    fun sleepIn(minutes: Int) { _sleep.value = SleepTimer(untilMs = System.currentTimeMillis() + minutes * 60_000L) }
+    fun sleepAtEndOfSong() { _sleep.value = SleepTimer(endOfSong = true) }
+    fun cancelSleep() { _sleep.value = SleepTimer() }
+}
