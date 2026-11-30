@@ -145,3 +145,82 @@ object Account {
             }
         }
     }
+
+    /** Batches quick changes (e.g. several likes) into one sync a few seconds later. */
+    fun schedule() {
+        if (token.isBlank()) return
+        pending?.cancel()
+        pending = scope.launch { delay(3000); sync() }
+    }
+
+    // ---- conversion to/from the server's format ----
+
+    private fun toSync(u: UserData, deviceId: String): JsonObject = buildJsonObject {
+        val now = System.currentTimeMillis()
+        putJsonObject("likes") {
+            u.likeTs.forEach { (id, t) -> put(id, t) }
+            u.liked.forEachIndexed { i, id -> if ((u.likeTs[id] ?: 0) <= 0) put(id, now - i) } // likes from before signing in
+        }
+        putJsonObject("playlists") {
+            u.playlists.forEach { p ->
+                putJsonObject(p.id) {
+                    put("name", p.name)
+                    putJsonArray("songIds") { p.songIds.forEach { add(JsonPrimitive(it)) } }
+                    put("createdAt", p.createdAt)
+                    put("updatedAt", if (p.updatedAt > 0) p.updatedAt else maxOf(p.createdAt, 1))
+                }
+            }
+            u.deletedPlaylists.forEach { (id, t) ->
+                if (u.playlists.none { it.id == id }) putJsonObject(id) { put("deleted", true); put("updatedAt", t) }
+            }
+        }
+        putJsonObject("plays") {
+            val byDevice = u.playsByDevice.ifEmpty { mapOf(deviceId to u.plays) } // plays from before signing in
+            byDevice.forEach { (dev, counts) -> putJsonObject(dev) { counts.forEach { (id, n) -> put(id, n) } } }
+        }
+        put("history", buildJsonArray {
+            u.history.forEach { e -> add(buildJsonObject { put("id", e.id); put("at", e.at); put("d", e.d.ifBlank { deviceId }) }) }
+        })
+        putJsonObject("taste") {
+            put("onboarded", u.onboarded)
+            putJsonArray("favArtists") { u.favArtists.forEach { add(JsonPrimitive(it)) } }
+            putJsonArray("favGenres") { u.favGenres.forEach { add(JsonPrimitive(it)) } }
+            putJsonArray("favLanguages") { u.favLanguages.forEach { add(JsonPrimitive(it)) } }
+            put("updatedAt", u.tasteAt)
+        }
+    }
+
+    private fun fromSync(d: JsonObject, local: UserData): UserData {
+        val likeTs = d.obj("likes").mapValues { it.value.jsonPrimitive.longOrNull ?: 0L }
+        val pls = d.obj("playlists")
+        val playlists = pls.filter { it.value.jsonObject["deleted"]?.jsonPrimitive?.booleanOrNull != true }.map { (id, v) ->
+            val o = v.jsonObject
+            Playlist(id, o.str("name").ifBlank { "My playlist" }, o.arr("songIds").map { it.jsonPrimitive.content }, o.long("createdAt"), o.long("updatedAt"))
+        }.sortedBy { it.createdAt }
+        val deleted = pls.filter { it.value.jsonObject["deleted"]?.jsonPrimitive?.booleanOrNull == true }
+            .mapValues { it.value.jsonObject.long("updatedAt") }
+        val byDevice = d.obj("plays").mapValues { (_, v) -> v.jsonObject.mapValues { it.value.jsonPrimitive.intOrNull ?: 0 } }
+        val totals = HashMap<String, Int>()
+        byDevice.values.forEach { m -> m.forEach { (id, n) -> totals[id] = (totals[id] ?: 0) + n } }
+        val history = (d["history"] as? JsonArray).orEmpty().map { val o = it.jsonObject; PlayEvent(o.str("id"), o.long("at"), o.str("d")) }
+        val recent = history.asReversed().map { it.id }.distinct().take(50)
+        var u = local.copy(
+            likeTs = likeTs,
+            liked = likeTs.filter { it.value > 0 }.entries.sortedByDescending { it.value }.map { it.key },
+            playlists = playlists, deletedPlaylists = deleted,
+            playsByDevice = byDevice, plays = totals,
+            history = history, recent = recent,
+        )
+        val t = d["taste"] as? JsonObject
+        val tAt = t?.long("updatedAt") ?: 0L
+        if (t != null && tAt > 0 && tAt >= local.tasteAt) {
+            u = u.copy(
+                onboarded = t["onboarded"]?.jsonPrimitive?.booleanOrNull ?: u.onboarded,
+                favArtists = t.arr("favArtists").map { it.jsonPrimitive.content },
+                favGenres = t.arr("favGenres").map { it.jsonPrimitive.content },
+                favLanguages = t.arr("favLanguages").map { it.jsonPrimitive.content },
+                tasteAt = tAt,
+            )
+        }
+        return u
+    }
