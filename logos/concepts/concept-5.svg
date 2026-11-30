@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Glass V: two capsules (the app's floating glass bars) meet as a V, with a beat dot -->
+  <rect id="tile" width="512" height="512" rx="114" fill="#0b0b0d"/>
+  <g id="icon" stroke-linecap="round">
+    <line x1="168" y1="140" x2="256" y2="372" stroke="#ff9f2e" stroke-width="84"/>
+    <line x1="344" y1="140" x2="256" y2="372" stroke="#ffd29a" stroke-width="84" opacity="0.92"/>
+    <circle cx="256" cy="150" r="30" fill="#ff9f2e"/>
+  </g>
+</svg>
