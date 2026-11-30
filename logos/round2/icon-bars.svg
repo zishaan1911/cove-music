@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Green disc, three level bars -->
+  <rect id="tile" width="512" height="512" rx="114" fill="#000"/>
+  <g id="icon">
+    <circle cx="256" cy="256" r="168" fill="#2ee6a6"/>
+    <g fill="#000">
+      <rect x="170" y="226" width="44" height="90" rx="22"/>
+      <rect x="234" y="166" width="44" height="150" rx="22"/>
+      <rect x="298" y="200" width="44" height="116" rx="22"/>
+    </g>
+  </g>
+</svg>
