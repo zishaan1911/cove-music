@@ -224,3 +224,93 @@ def collect(source: Path, workdir: Path) -> list[tuple[Path, str]]:
         sys.exit(f"Not a zip or folder: {source}")
     return out
 
+
+def plan(tracks: list[Track], library: dict) -> tuple[list[Track], list[tuple[Track, str]]]:
+    """Splits tracks into (to upload, [(skipped, reason)])."""
+    skipped: list[tuple[Track, str]] = []
+    best: dict[str, Track] = {}
+    for t in tracks:
+        hit = next((label for d, label in library.get(t.key, []) if same_length(t.duration, d)), None)
+        if hit:
+            skipped.append((t, f"already on server: {hit}"))
+            continue
+        other = best.get(t.key)
+        if other and same_length(other.duration, t.duration):
+            keep, drop = (t, other) if t.quality > other.quality else (other, t)
+            best[t.key] = keep
+            skipped.append((drop, f"duplicate inside this upload of {keep.source}"))
+        else:
+            # Same name but clearly different length (e.g. a live version) is kept.
+            best[t.key if not other else f"{t.key}|{t.duration:.0f}"] = t
+    return list(best.values()), skipped
+
+
+def upload(cfg: dict, files: list[tuple[Path, str]], batch: str) -> None:
+    staging = Path(tempfile.mkdtemp(prefix="tv-stage-")) / batch
+    for local, rel in files:
+        dest = staging / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(local, dest)
+    ssh = ["-i", cfg["ssh_key"], "-o", "StrictHostKeyChecking=accept-new"]
+    target = f"ubuntu@{cfg['ssh_host']}"
+    remote_dir = f"{REMOTE_ROOT}/imports"
+    subprocess.run(["ssh", *ssh, target, f"mkdir -p '{remote_dir}'"], check=True)
+    print(f"Uploading {len(files)} songs ...")
+    subprocess.run(["scp", *ssh, "-r", str(staging), f"{target}:{remote_dir}/"], check=True)
+    shutil.rmtree(staging.parent, ignore_errors=True)
+    api(cfg, "startScan")
+    print("Uploaded. The server is scanning; pull down in the app in a minute to see them.")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Upload new songs to your TuneVault server, skipping duplicates.")
+    ap.add_argument("sources", nargs="*", type=Path, help="zip files or folders")
+    ap.add_argument("--dry-run", action="store_true", help="show what would be uploaded, upload nothing")
+    ap.add_argument("--setup", action="store_true", help="change server or sign in again")
+    ap.add_argument("--offline", action="store_true",
+                    help="don't contact the server; only find duplicates inside the zip (implies --dry-run)")
+    ap.add_argument("--summary-only", action="store_true",
+                    help="print only counts; write song names to a report file next to the zip")
+    args = ap.parse_args()
+
+    if args.offline:
+        # Only checks for duplicates inside the zip itself; never uploads.
+        cfg, library, args.dry_run = {}, {}, True
+        print("Offline: checking for duplicates inside the upload only (nothing is uploaded).\n")
+    else:
+        cfg = setup() if args.setup or not CONFIG.exists() else load_config()
+        if not args.sources:
+            return
+        print("Reading your server's library ...")
+        library = server_library(cfg)
+        print(f"  {sum(len(v) for v in library.values())} songs on the server\n")
+
+    for source in args.sources:
+        with tempfile.TemporaryDirectory(prefix="tv-") as tmp:
+            files = collect(source, Path(tmp))
+            tracks = [read_track(p, rel) for p, rel in files]
+            by_source = {rel: p for p, rel in files}
+            new, skipped = plan(tracks, library)
+
+            lines = [f"   skip  {t.source}\n         {why}" for t, why in skipped]
+            lines += [f"   new   {t.source}   [{t.artist} - {t.title}]" for t in new]
+            if args.summary_only:
+                # Song names go to a private report file; the console only shows counts.
+                report = source.with_name(source.stem + " - TuneVault report.txt")
+                report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                print(f"== {len(tracks)} songs: {len(new)} new, {len(skipped)} duplicates "
+                      f"(details in the report file next to the {'zip' if source.is_file() else 'folder'})")
+            else:
+                print(f"== {source.name}: {len(tracks)} songs, {len(new)} new, {len(skipped)} duplicates")
+                print("\n".join(lines))
+
+            if new and not args.dry_run:
+                batch = re.sub(r"[^\w.-]+", "_", source.stem)
+                upload(cfg, [(by_source[t.source], t.source) for t in new], batch)
+                for t in new:  # so a second zip in the same run is checked against this one too
+                    library.setdefault(t.key, []).append((t.duration, f"{t.artist} - {t.title} (just uploaded)"))
+            print()
+
+
+if __name__ == "__main__":
+    main()
