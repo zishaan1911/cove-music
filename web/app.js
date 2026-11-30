@@ -289,3 +289,81 @@ function addToQueue(song) {
 
 function toggleShuffle() {
   S.shuffle = !S.shuffle;
+  if (S.queue.length) {
+    const cur = S.order[S.pos];
+    const upcoming = S.order.slice(S.pos + 1);
+    S.order = [...S.order.slice(0, S.pos), cur, ...(S.shuffle ? shuffled(upcoming) : upcoming.sort((a, b) => a - b))];
+  }
+  $('#btn-shuffle').classList.toggle('on', S.shuffle);
+  saveSession();
+  if (S.panel === 'queue') renderPanel();
+}
+
+function cycleRepeat() {
+  S.repeat = (S.repeat + 1) % 3;
+  const b = $('#btn-repeat');
+  b.classList.toggle('on', S.repeat > 0);
+  b.innerHTML = S.repeat === 2 ? IC.repeat1(20) : IC.repeat(20);
+  b.title = ['Repeat off', 'Repeat all', 'Repeat one'][S.repeat];
+  saveSession();
+}
+
+function saveSession() {
+  store.set('session', { queue: S.queue, order: S.order, pos: S.pos, shuffle: S.shuffle, repeat: S.repeat, t: audio.currentTime || 0 });
+}
+function restoreSession() {
+  const s = store.get('session', null);
+  if (!s || !s.queue?.length) return;
+  S.queue = s.queue.filter(id => S.byId.has(id));
+  if (S.queue.length !== s.queue.length) return; // library changed; start fresh
+  S.order = s.order; S.pos = s.pos; S.shuffle = s.shuffle; S.repeat = s.repeat || 0;
+  $('#btn-shuffle').classList.toggle('on', S.shuffle);
+  S.repeat = (S.repeat + 2) % 3; cycleRepeat();
+  loadCurrent(false, s.t);
+}
+
+function updatePlayButton() {
+  Mini?.update();
+  const b = $('#btn-play'); const playing = !audio.paused;
+  b.innerHTML = playing ? IC.pause(26) : IC.play(26); b.title = playing ? 'Pause (Space)' : 'Play (Space)';
+  b.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  const m = $('#btn-play-m'); m.innerHTML = playing ? IC.pause(24) : IC.play(24); m.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  if ($('#now .sheet')) renderNowControls();
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+}
+
+function updateNowPlaying() {
+  const s = current();
+  Mini?.update();
+  $('#np-title').textContent = s ? s.title : 'Not Playing';
+  document.body.classList.toggle('idle', !s);
+  $('#np-artist').textContent = s ? s.artist : '';
+  $('#np-art').innerHTML = s ? art(s.art, s.album) : '';
+  const like = $('#np-like'); like.hidden = !s;
+  if (s) { like.innerHTML = liked(s.id) ? IC.heart(20) : IC.heartO(20); like.classList.toggle('on', liked(s.id)); }
+  if ($('#now .sheet')) renderNow();
+  document.title = s ? `${s.title} · ${s.artist}` : 'Cove';
+  $$('.song').forEach(r => r.classList.toggle('current', !!s && r.dataset.id === s.id));
+  if ('mediaSession' in navigator && s) {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: s.title, artist: s.artist, album: s.album,
+      artwork: s.art ? [{ src: new URL(artUrl(s.art), location.href).href, sizes: '600x600', type: 'image/jpeg' }] : [],
+    });
+  }
+}
+
+audio.addEventListener('play', updatePlayButton);
+audio.addEventListener('pause', () => { updatePlayButton(); saveSession(); });
+audio.addEventListener('ended', () => next(true));
+audio.addEventListener('error', () => { if (current()) toast("Couldn't play this song, skipping"); setTimeout(() => next(true), 800); });
+let lastSave = 0;
+audio.addEventListener('timeupdate', () => {
+  const d = audio.duration || current()?.duration || 0;
+  if (!seeking) { $('#seek').value = d ? Math.round((audio.currentTime / d) * 1000) : 0; fillRange($('#seek')); }
+  updateNowTime();
+  Mini?.progress();
+  $('#t-pos').textContent = fmt(audio.currentTime);
+  $('#t-dur').textContent = fmt(d);
+  if (S.panel === 'lyrics') highlightLyrics();
+  if (Date.now() - lastSave > 5000) { lastSave = Date.now(); saveSession(); }
+});
