@@ -116,15 +116,44 @@ async function loadLibrary() {
   derive();
 }
 
+// Collaborations: "A, B", "A feat. B", "A x B" and "A / B" are always several artists. "A & B" and "A and B"
+// only when every part is also an artist on their own somewhere in the library, so duos ("Simon & Garfunkel",
+// "Vishal & Shekhar") stay one artist. "(feat. C)" in a title adds C too.
+const ARTIST_SPLIT = /\s*(?:,|;|\s\/\s|\s+(?:feat\.?|ft\.?|featuring|x|vs\.?)\s+)\s*/i;
+const ARTIST_AND = /\s+(?:&|and)\s+/i;
+const TITLE_FEAT = /[([]\s*(?:feat\.?|ft\.?|featuring|with)\s+([^)\]]+)[)\]]/i;
+function splitArtists(songs) {
+  const strong = s => (s.artist || '').split(ARTIST_SPLIT).map(x => x.trim()).filter(Boolean);
+  const solo = new Set();
+  for (const s of songs) for (const p of strong(s)) if (!ARTIST_AND.test(p)) solo.add(p.toLowerCase());
+  const names = new Map(); // one spelling per artist, whatever the case
+  const named = x => { const k = x.toLowerCase(); if (!names.has(k)) names.set(k, x); return names.get(k); };
+  for (const s of songs) {
+    const parts = strong(s);
+    const feat = TITLE_FEAT.exec(s.title || '');
+    if (feat) parts.push(...feat[1].split(ARTIST_SPLIT).map(x => x.trim()).filter(Boolean));
+    const out = [];
+    for (const p of parts) {
+      const w = p.split(ARTIST_AND).map(x => x.trim()).filter(Boolean);
+      out.push(...(w.length > 1 && w.every(x => solo.has(x.toLowerCase())) ? w : [p]));
+    }
+    s.artists = [...new Set((out.length ? out : [s.artist]).map(named))];
+  }
+}
+const byArtist = (s, name) => s.artists.includes(name);
+
 const inAlbumOrder = (a, b) => a.disc - b.disc || a.track - b.track || a.title.localeCompare(b.title);
 
 function derive() {
   const albums = new Map(), artists = new Map();
+  splitArtists(S.songs);
   for (const s of S.songs) {
     if (!albums.has(s.albumKey)) albums.set(s.albumKey, { key: s.albumKey, title: s.album, artist: s.owner, songs: [] });
     albums.get(s.albumKey).songs.push(s);
-    if (!artists.has(s.artist)) artists.set(s.artist, { name: s.artist, songs: [] });
-    artists.get(s.artist).songs.push(s);
+    for (const a of s.artists) {
+      if (!artists.has(a)) artists.set(a, { name: a, songs: [] });
+      artists.get(a).songs.push(s);
+    }
   }
   S.albums = [...albums.values()].map(a => ({ ...a, songs: a.songs.sort(inAlbumOrder), art: a.songs.find(x => x.art)?.art }))
     .sort((a, b) => a.title.localeCompare(b.title));
@@ -150,12 +179,12 @@ function recommend() {
   const add = (m, k, w) => { if (k) m[k] = (m[k] || 0) + w; };
   for (const e of history) {
     const s = S.byId.get(e.id); const w = Math.exp(-Math.max(0, now - e.at) / (30 * DAY));
-    add(artistAff, s.artist, w); add(genreAff, s.genre, w); lastPlayed[s.id] = Math.max(lastPlayed[s.id] || 0, e.at);
+    s.artists.forEach(a => add(artistAff, a, w)); add(genreAff, s.genre, w); lastPlayed[s.id] = Math.max(lastPlayed[s.id] || 0, e.at);
   }
-  for (const id of likedSet) { const s = S.byId.get(id); if (s) { add(artistAff, s.artist, 2); add(genreAff, s.genre, 1.5); } }
+  for (const id of likedSet) { const s = S.byId.get(id); if (s) { s.artists.forEach(a => add(artistAff, a, 2)); add(genreAff, s.genre, 1.5); } }
   u.favArtists.forEach(a => add(artistAff, a, 3));
   u.favGenres.forEach(g => add(genreAff, g, 2));
-  const score = s => (artistAff[s.artist] || 0) + 0.6 * (genreAff[s.genre] || 0) + (likedSet.has(s.id) ? 1.5 : 0);
+  const score = s => Math.max(0, ...s.artists.map(a => artistAff[a] || 0)) + 0.6 * (genreAff[s.genre] || 0) + (likedSet.has(s.id) ? 1.5 : 0);
   const mixes = [];
   const mix = (id, title, subtitle, list) => list.length >= 3 && mixes.push({ id, title, subtitle, songs: list, art: list.find(s => s.art)?.art });
 
@@ -171,7 +200,7 @@ function recommend() {
   if (history.length < 20 && (u.favArtists.length || u.favGenres.length)) {
     const r = rng(today * 17);
     mix('picks', 'Your Picks', 'Built from the artists and genres you chose',
-      shuffled(songs.filter(s => u.favArtists.includes(s.artist) || u.favGenres.includes(s.genre)).sort((a, b) => score(b) - score(a)).slice(0, 60), r).slice(0, 40));
+      shuffled(songs.filter(s => s.artists.some(a => u.favArtists.includes(a)) || u.favGenres.includes(s.genre)).sort((a, b) => score(b) - score(a)).slice(0, 60), r).slice(0, 40));
   }
   const recentCounts = {}; history.filter(e => now - e.at < 30 * DAY).forEach(e => (recentCounts[e.id] = (recentCounts[e.id] || 0) + 1));
   mix('on_repeat', 'On Repeat', "Songs you can't stop playing",
@@ -181,7 +210,7 @@ function recommend() {
   let n = 0;
   for (const seed of seeds) {
     if (n >= 3) break;
-    const pool = songs.filter(s => (useGenres ? s.genre : s.artist) === seed);
+    const pool = songs.filter(s => useGenres ? s.genre === seed : byArtist(s, seed));
     if (pool.length < 5) continue;
     const r = rng(today * 31 + hash(seed));
     const fam = shuffled(pool.filter(s => played.has(s.id) || likedSet.has(s.id)).sort((a, b) => score(b) - score(a)).slice(0, 25), r);
@@ -563,7 +592,7 @@ function relatedArtists() {
   const close = () => { const a = [...new Set(session)]; for (const x of a) for (const y of a) if (x !== y) ((rel[x] ||= {})[y] = (rel[x][y] || 0) + 1); session = []; };
   for (const e of S.user.history.slice().sort((a, b) => a.at - b.at)) {
     if (e.at - last > 1800) close();
-    const s = S.byId.get(e.id); if (s) session.push(s.artist); last = e.at;
+    const s = S.byId.get(e.id); if (s) session.push(...s.artists); last = e.at;
   }
   close(); return rel;
 }
@@ -572,12 +601,12 @@ function relatedArtists() {
 function radio(seed, size = 50) {
   const u = S.user;
   const pool = u.favLanguages.length ? S.songs.filter(s => u.favLanguages.includes(s.lang) || s.lang === seed.lang) : S.songs;
-  const rel = relatedArtists()[seed.artist] || {}; const maxRel = Math.max(1, ...Object.values(rel));
+  const allRel = relatedArtists(), rel = Object.assign({}, ...seed.artists.map(a => allRel[a] || {})); const maxRel = Math.max(1, ...Object.values(rel));
   const likedSet = new Set(u.liked);
   const scored = pool.filter(s => s.id !== seed.id).map(s => {
     let v = 0;
-    if (s.artist === seed.artist) v += 3;
-    v += 2 * ((rel[s.artist] || 0) / maxRel);
+    if (s.artists.some(a => seed.artists.includes(a))) v += 3;
+    v += 2 * (Math.max(0, ...s.artists.map(a => rel[a] || 0)) / maxRel);
     if (s.genre && s.genre === seed.genre) v += 1.6;
     if (s.lang && s.lang === seed.lang) v += 0.6;
     if (s.year && seed.year && Math.abs(s.year - seed.year) <= 3) v += 0.4;
@@ -758,11 +787,11 @@ function statsPage(periodArg = '') {
   const now = new Date();
   const from = period === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1) : period === 'year' ? new Date(now.getFullYear(), 0, 1) : new Date(0);
   const ev = S.user.history.filter(e => e.at >= from / 1000).map(e => [S.byId.get(e.id), e.at]).filter(([s]) => s);
-  const count = f => { const m = new Map(); for (const x of ev) { const k = f(x); if (k) m.set(k, (m.get(k) || 0) + 1); } return [...m].sort((a, b) => b[1] - a[1]); };
+  const count = f => { const m = new Map(); for (const x of ev) for (const k of [f(x)].flat()) if (k) m.set(k, (m.get(k) || 0) + 1); return [...m].sort((a, b) => b[1] - a[1]); };
   const tabs = `<div class="chips">${[['month', 'This Month'], ['year', 'This Year'], ['all', 'All Time']].map(([k, l]) => `<a class="pill${k === period ? ' on' : ''}" href="#/stats/${k}" style="display:inline-flex;align-items:center">${l}</a>`).join('')}</div>`;
   const head = `<div class="page"><a class="back" href="#/library">${IC.back(20)}Library</a><h1>Listening Stats</h1>${tabs}`;
   if (!ev.length) return head + `<div class="empty" style="padding-left:0">Nothing played ${period === 'all' ? 'yet' : period === 'month' ? 'this month' : 'this year'}. Stats build up as you listen.</div></div>`;
-  const songs = count(([s]) => s.id), artists = count(([s]) => s.artist), genres = count(([s]) => s.genre);
+  const songs = count(([s]) => s.id), artists = count(([s]) => s.artists), genres = count(([s]) => s.genre);
   const minutes = Math.round(ev.reduce((t, [s]) => t + (s.duration || 210), 0) / 60);
   const slots = [0, 0, 0, 0];
   ev.forEach(([, at]) => { const h = new Date(at * 1000).getHours(); slots[h >= 5 && h < 12 ? 0 : h >= 12 && h < 17 ? 1 : h >= 17 && h < 22 ? 2 : 3]++; });
@@ -936,10 +965,10 @@ function renderPeople(el, d) {
     `<i style="height:${Math.max(3, n / max * 100)}%" title="${dt}: ${n} plays"></i>`).join('')}</div><div class="spark-x"><span>30 days ago</span><span>Today</span></div>`;
   // Most played across everyone, named from this computer's own library.
   const top = Object.entries(d.songPlays || {}).sort((a, b) => b[1] - a[1]).map(([id, n]) => [S.byId.get(id), n]).filter(([s]) => s).slice(0, 10);
-  const artists = {}; Object.entries(d.songPlays || {}).forEach(([id, n]) => { const s = S.byId.get(id); if (s) artists[s.artist] = (artists[s.artist] || 0) + n; });
+  const artists = {}; Object.entries(d.songPlays || {}).forEach(([id, n]) => { const s = S.byId.get(id); if (s) s.artists.forEach(a => { artists[a] = (artists[a] || 0) + n; }); });
   const topArtists = Object.entries(artists).sort((a, b) => b[1] - a[1]).slice(0, 5);
   const rows = (d.users || []).map((u, i) => {
-    const fav = {}; (u.recent || []).forEach(([id]) => { const s = S.byId.get(id); if (s) fav[s.artist] = (fav[s.artist] || 0) + 1; });
+    const fav = {}; (u.recent || []).forEach(([id]) => { const s = S.byId.get(id); if (s) s.artists.forEach(a => { fav[a] = (fav[a] || 0) + 1; }); });
     const favArtist = Object.entries(fav).sort((a, b) => b[1] - a[1])[0]?.[0];
     const last = (u.recent || []).slice().sort((a, b) => b[1] - a[1])[0]; const lastSong = last && S.byId.get(last[0]);
     const active = Date.now() - u.lastActive < 7 * 86400000;
@@ -1119,7 +1148,7 @@ function openSongMenu(s, e, playlistId) {
     const p = S.user.playlists.find(x => x.id === playlistId);
     if (p) { p.songIds = p.songIds.filter(x => x !== s.id); p.updatedAt = Date.now(); saveUser(); render(); }
   }]);
-  items.push('-', ['Go to album', () => go('album/' + encodeURIComponent(s.albumKey))], ['Go to artist', () => go('artist/' + encodeURIComponent(s.artist))]);
+  items.push('-', ['Go to album', () => go('album/' + encodeURIComponent(s.albumKey))], ...s.artists.map(a => [s.artists.length > 1 ? `Go to ${a}` : 'Go to artist', () => go('artist/' + encodeURIComponent(a))]));
   openMenu(items, e);
 }
 
@@ -1435,7 +1464,7 @@ function album(key) {
 function artist(name) {
   const a = S.artists.find(x => x.name === name);
   if (!a) return '<div class="empty">This artist isn\'t in your library any more.</div>';
-  const albums = S.albums.filter(al => al.songs.some(s => s.artist === name));
+  const albums = S.albums.filter(al => al.songs.some(s => byArtist(s, name)));
   return hero({ kind: 'Artist', title: a.name, meta: `${a.songs.length} songs`, artId: a.art, seed: a.name, list: a.songs, round: true })
     + (albums.length ? `<div class="page">${section('Albums', row(albums.map(albumCard)))}</div>` : '');
 }
@@ -1483,7 +1512,7 @@ const mgKey = s => mgNorm(s.artist) + '|' + mgNorm(s.title);
 function manageFiltered() {
   const M = Manage, t = M.q.trim().toLowerCase(), now = Date.now() / 1000, age = MG_AGES[M.added];
   let list = S.songs.filter(s => (!t || s.title.toLowerCase().includes(t) || s.artist.toLowerCase().includes(t) || s.album.toLowerCase().includes(t))
-    && (!M.artist || s.artist === M.artist) && (!M.album || s.albumKey === M.album) && (!M.genre || (s.genre || 'No genre') === M.genre)
+    && (!M.artist || byArtist(s, M.artist)) && (!M.album || s.albumKey === M.album) && (!M.genre || (s.genre || 'No genre') === M.genre)
     && (!M.lang || s.lang === M.lang)
     && (!age || (s.addedAt > 1e9 && (age > 0 ? now - s.addedAt < age : now - s.addedAt > -age))));
   if (M.dupes) {
@@ -1502,7 +1531,7 @@ function managePage() {
   const opts = (key, label, values) => `<select class="mg-sel" data-f="${key}" aria-label="${esc(label)}"><option value="">${esc(label)}</option>${values.map(([v, l]) =>
     `<option value="${esc(v)}"${v === M[key] ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   const uniq = arr => [...new Set(arr)].sort((a, b) => a.localeCompare(b));
-  const albums = S.albums.filter(a => !M.artist || a.songs.some(s => s.artist === M.artist));
+  const albums = S.albums.filter(a => !M.artist || a.songs.some(s => byArtist(s, M.artist)));
   const active = M.q || M.artist || M.album || M.genre || M.lang || M.added || M.dupes;
   return `<div class="page mg"><h1>Manage Songs</h1>
     <p class="mg-lead">Filter, tick the songs you don't want, and delete them for everyone.</p>
