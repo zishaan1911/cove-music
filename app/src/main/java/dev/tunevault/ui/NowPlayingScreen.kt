@@ -334,3 +334,78 @@ private fun ScrubBar(state: PlayerUiState, slim: Boolean = false, onSeek: (Long)
         }
     }
 }
+
+@Composable
+private fun BigGlyph(icon: ImageVector, label: String, size: Dp, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(size + 20.dp)) {
+        Icon(icon, label, tint = Color.White, modifier = Modifier.size(size))
+    }
+}
+
+@Composable
+private fun RoundGlyph(icon: ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
+        Box(Modifier.size(36.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            Icon(icon, label, tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun ToggleGlyph(icon: ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).background(if (on) Color.White.copy(alpha = 0.88f) else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, label, tint = if (on) Color(0xFF1A1A1A) else White70, modifier = Modifier.size(24.dp)) }
+    }
+}
+
+@Composable
+private fun QueueSheet(state: PlayerUiState, onDismiss: () -> Unit) {
+    val app = rememberApp()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Tv.grouped,
+    ) {
+        // Local copy so dragging feels instant; the player catches up right after.
+        var queue by remember(state.upNext) { mutableStateOf(state.upNext) }
+        val list = rememberLazyListState()
+        val canReorder = !state.shuffle
+        val reorder = rememberReorderableLazyListState(list) { from, to ->
+            val f = queue.indexOfFirst { "${it.index}:${it.mediaId}" == from.key }
+            val t = queue.indexOfFirst { "${it.index}:${it.mediaId}" == to.key }
+            if (f < 0 || t < 0) return@rememberReorderableLazyListState
+            app.player.moveInQueue(queue[f].index, queue[t].index)
+            queue = queue.toMutableList().apply { add(t, removeAt(f)) }
+        }
+        LazyColumn(state = list, contentPadding = PaddingValues(bottom = 32.dp)) {
+            item(key = "head") {
+                Text("Playing Next", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 20.dp, bottom = 4.dp))
+                Text(
+                    when { queue.isEmpty() -> "Nothing queued"; canReorder -> "Drag to reorder"; else -> "Turn shuffle off to reorder" },
+                    style = MaterialTheme.typography.bodySmall, color = Tv.secondary, modifier = Modifier.padding(start = 20.dp, bottom = 12.dp),
+                )
+            }
+            items(queue, key = { "${it.index}:${it.mediaId}" }) { q ->
+                ReorderableItem(reorder, key = "${q.index}:${q.mediaId}", enabled = canReorder) { dragging ->
+                    Row(
+                        Modifier.fillMaxWidth().background(if (dragging) Tv.elevated else Tv.grouped)
+                            .clickable { app.player.jumpTo(q.index) }.padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(q.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                            Text(q.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = Tv.secondary)
+                        }
+                        IconButton(onClick = { app.player.removeFromQueue(q.index) }) { Icon(Icons.Filled.Close, "Remove from queue", tint = Tv.secondary) }
+                        if (canReorder) {
+                            IconButton(onClick = {}, modifier = Modifier.draggableHandle()) { Icon(Icons.Filled.DragHandle, "Drag to reorder", tint = Tv.secondary) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
