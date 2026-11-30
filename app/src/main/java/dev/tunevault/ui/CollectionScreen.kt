@@ -136,3 +136,151 @@ fun CollectionScreen(type: String, key: String) {
     val doneCount = c.songs.count { downloads[it.id] == DownloadStatus.DONE }
     val activeCount = c.songs.count { downloads[it.id] == DownloadStatus.QUEUED || downloads[it.id] == DownloadStatus.DOWNLOADING }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun startDownload() {
+        if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        app.downloads.download(c.songs)
+        Toast.makeText(ctx, "Downloading ${c.songs.size - doneCount} songs", Toast.LENGTH_SHORT).show()
+    }
+
+    // Drag-to-reorder (playlists only). Header is list item 0, songs follow.
+    val listState = rememberLazyListState()
+    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        val pid = c.playlistId ?: return@rememberReorderableLazyListState
+        val fromIdx = c.songs.indexOfFirst { it.id == from.key }
+        val toIdx = c.songs.indexOfFirst { it.id == to.key }
+        if (fromIdx >= 0 && toIdx >= 0) app.library.movePlaylistSong(pid, fromIdx, toIdx)
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = LocalBottomInset.current)) {
+        item(key = "header") {
+            Box(
+                Modifier.fillMaxWidth().background(
+                    Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f), MaterialTheme.colorScheme.background))
+                )
+            ) {
+                Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(4.dp)) {
+                        IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                        Spacer(Modifier.weight(1f))
+                        if (c.songs.isNotEmpty() && type != "downloaded") {
+                            IconButton(onClick = {
+                                when {
+                                    doneCount == c.songs.size -> app.downloads.remove(c.songs)
+                                    activeCount > 0 -> Toast.makeText(ctx, "Downloading… ($doneCount of ${c.songs.size} done)", Toast.LENGTH_SHORT).show()
+                                    else -> startDownload()
+                                }
+                            }) {
+                                when {
+                                    doneCount == c.songs.size -> Icon(Icons.Filled.DownloadDone, "Downloaded. Tap to remove", tint = MaterialTheme.colorScheme.primary)
+                                    activeCount > 0 -> Icon(Icons.Filled.Downloading, "Downloading")
+                                    else -> Icon(Icons.Filled.Download, "Download for offline")
+                                }
+                            }
+                        }
+                        if (c.saveable && c.songs.isNotEmpty()) {
+                            IconButton(onClick = { saving = true }) { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Save as playlist") }
+                        }
+                        if (c.playlistId != null) {
+                            Box {
+                                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Playlist options") }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Rename") }, leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                                        onClick = { menu = false; renaming = true },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete playlist") }, leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                                        onClick = { menu = false; deleting = true },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val artMod = Modifier.size(200.dp)
+                    when {
+                        c.liked -> LikedTile(artMod, RoundedCornerShape(8.dp))
+                        else -> Artwork(c.artPath, c.title, artMod, if (c.circle) CircleShape else RoundedCornerShape(8.dp))
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(c.title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
+                    Text(
+                        c.subtitle, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, start = 24.dp, end = 24.dp),
+                    )
+                    if (activeCount > 0) {
+                        Text(
+                            "Downloading: $doneCount of ${c.songs.size} done", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    if (c.songs.isNotEmpty()) {
+                        PlayButtons(
+                            onPlay = { app.player.play(c.songs) },
+                            onShuffle = { app.player.play(c.songs, shuffle = true) },
+                            modifier = Modifier.padding(top = 16.dp),
+                        )
+                    }
+                    if (c.playlistId != null && c.songs.size > 1) {
+                        Text(
+                            "Drag ≡ to reorder", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (c.songs.isEmpty()) {
+            item(key = "empty") {
+                Text(
+                    c.emptyText,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(32.dp),
+                )
+            }
+        }
+        itemsIndexed(c.songs, key = { _, s -> s.id }) { i, s ->
+            ReorderableItem(reorderState, key = s.id, enabled = c.playlistId != null) { dragging ->
+                SongRow(
+                    s, onClick = { app.player.play(c.songs, i) },
+                    modifier = if (dragging) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier,
+                    index = if (c.numbered) (s.track.takeIf { it > 0 } ?: (i + 1)) else null,
+                    playlistId = c.playlistId,
+                    trailing = if (c.playlistId != null) {
+                        {
+                            IconButton(onClick = {}, modifier = Modifier.draggableHandle()) {
+                                Icon(Icons.Filled.DragHandle, "Drag to reorder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    } else null,
+                )
+            }
+        }
+    }
+
+    if (renaming && c.playlistId != null) {
+        NameDialog("Rename playlist", c.title, "Save", { app.library.renamePlaylist(c.playlistId, it) }, { renaming = false })
+    }
+    if (saving) {
+        NameDialog("Save as playlist", c.title, "Save", { name ->
+            val id = app.library.createPlaylistWith(name, c.songs.map { it.id })
+            Toast.makeText(ctx, "Saved to your playlists", Toast.LENGTH_SHORT).show()
+            nav.navigate(Routes.playlist(id))
+        }, { saving = false })
+    }
+    if (deleting && c.playlistId != null) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Delete \"${c.title}\"?") },
+            text = { Text("The playlist is removed from this phone. Your songs aren't touched.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = false
+                    nav.popBackStack()
+                    app.library.deletePlaylist(c.playlistId)
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
+        )
+    }
+}
