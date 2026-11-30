@@ -70,3 +70,74 @@ def find_ffmpeg() -> str:
 
 FFMPEG = None
 
+
+class SongFailed(Exception):
+    """One song couldn't be processed. The message never contains file or song names."""
+
+
+def convert(src: Path, dst: Path, bitrate: int) -> None:
+    try:
+        r = subprocess.run(
+            [FFMPEG, "-nostdin", "-loglevel", "error", "-y", "-i", str(src),
+             "-map", "0:a:0", "-c:a", "libopus", "-b:a", f"{bitrate}k", "-vbr", "on",
+             "-map_metadata", "0", str(dst)],
+            capture_output=True, timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        raise SongFailed("conversion took too long") from None
+    if r.returncode != 0 or not dst.exists() or dst.stat().st_size == 0:
+        raise SongFailed("the audio file couldn't be read (it may be damaged or not really audio)")
+
+
+def extract_cover(src: Path, dst: Path) -> bool:
+    r = subprocess.run(
+        [FFMPEG, "-nostdin", "-loglevel", "error", "-y", "-i", str(src), "-an", "-map", "0:v:0?",
+         "-frames:v", "1", "-vf", "scale='min(600,iw)':-2", str(dst)],
+        capture_output=True,
+    )
+    return r.returncode == 0 and dst.exists() and dst.stat().st_size > 0
+
+
+def song_cover(src: Path) -> Path | None:
+    """A picture with the same name as the song ("Song.jpg" next to "Song.opus")."""
+    for ext in (".jpg", ".jpeg", ".png", ".webp"):
+        p = src.with_suffix(ext)
+        if p.exists():
+            return p
+    return None
+
+
+def folder_cover(src: Path) -> Path | None:
+    for name in ("cover", "folder", "front", "album", "artwork"):
+        for ext in (".jpg", ".jpeg", ".png", ".webp"):
+            p = src.parent / f"{name}{ext}"
+            if p.exists():
+                return p
+    return None
+
+
+# ---------------------------------------------------------------- Drive
+
+def drive_service():
+    if not CLIENT_FILE.exists():
+        sys.exit(f"Missing {CLIENT_FILE}. Download the Desktop OAuth client JSON from Google Cloud console.")
+    creds = None
+    if TOKEN_FILE.exists():
+        creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            try:
+                creds.refresh(Request())
+            except Exception:
+                creds = None
+        if not creds or not creds.valid:
+            print("A browser window will open: sign in with your MUSIC Google account and click Allow.")
+            flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT_FILE), SCOPES)
+            creds = flow.run_local_server(port=0, open_browser=True)
+        TOKEN_FILE.write_text(creds.to_json())
+    # Every Drive call gets a time limit: on a bad connection a request used to hang forever and freeze uploads.
+    import google_auth_httplib2
+    import httplib2
+    http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=90))
+    return build("drive", "v3", http=http, cache_discovery=False)
+
