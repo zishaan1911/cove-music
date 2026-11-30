@@ -15,8 +15,8 @@ android {
         applicationId = "dev.tunevault"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.6"
+        versionCode = 9
+        versionName = "1.6.1"
     }
 
     // Permanent release key, kept outside the repo in %USERPROFILE%\.tunevault (back it up!).
