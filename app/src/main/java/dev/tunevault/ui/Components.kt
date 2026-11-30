@@ -402,3 +402,75 @@ fun SongRow(
         AddToPlaylistDialog(songId = song.id, onDismiss = { pickPlaylist = false })
     }
 }
+
+@Composable
+fun AddToPlaylistDialog(songId: String, onDismiss: () -> Unit) {
+    val app = rememberApp()
+    val ctx = LocalContext.current
+    val user by app.library.user.collectAsStateWithLifecycle()
+    var creating by remember { mutableStateOf(user.playlists.isEmpty()) }
+    var name by rememberSaveable { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (creating) "New playlist" else "Add to playlist") },
+        text = {
+            if (creating) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, singleLine = true,
+                    label = { Text("Playlist name") }, modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { creating = true }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(44.dp).clip(RoundedCornerShape(4.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Icons.Filled.Add, null) }
+                            Spacer(Modifier.width(12.dp))
+                            Text("New playlist", style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    items(user.playlists, key = { it.id }) { p ->
+                        val first = p.songIds.firstOrNull()?.let { app.library.songMap.value[it] }
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                app.library.addToPlaylist(p.id, songId)
+                                Toast.makeText(ctx, "Added to ${p.name}", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Artwork(first?.artPath, p.name, Modifier.size(44.dp), RoundedCornerShape(4.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(p.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    if (songId in p.songIds) "Already added" else "${p.songIds.size} songs",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (creating) {
+                TextButton(onClick = {
+                    val n = name.ifBlank { "My playlist" }
+                    app.library.createPlaylist(n, songId)
+                    Toast.makeText(ctx, "Added to $n", Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }) { Text("Create") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
