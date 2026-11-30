@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 512">
+  <rect width="1024" height="512" rx="48" fill="#000"/>
+  <g id="icon" transform="translate(96 136) scale(0.46875)">
+    <rect width="512" height="512" rx="114" fill="#141414"/>
+    <circle cx="256" cy="256" r="168" fill="#2ee6a6"/>
+    <g fill="#000">
+      <rect x="170" y="226" width="44" height="90" rx="22"/>
+      <rect x="234" y="166" width="44" height="150" rx="22"/>
+      <rect x="298" y="200" width="44" height="116" rx="22"/>
+    </g>
+  </g>
+  <g id="wordmark">
+    <text x="372" y="312" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="156" font-weight="700" letter-spacing="-6" fill="#fff">tunely</text>
+  </g>
+</svg>
