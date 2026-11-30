@@ -1013,3 +1013,73 @@ var Mini = { // var: the player code above calls Mini?.update() before this line
     $m('#m-play').innerHTML = audio.paused ? IC.play(24) : IC.pause(24);
     $m('#m-play').setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
   },
+  progress() {
+    const b = this.win?.document.querySelector('#m-bar'); if (!b) return;
+    const d = audio.duration || 0; b.style.width = d ? `${audio.currentTime / d * 100}%` : '0';
+  },
+};
+
+// ---------------------------------------------------------------- likes & playlists
+function toggleLike(id) {
+  const u = S.user;
+  const was = liked(id);
+  u.liked = was ? u.liked.filter(x => x !== id) : [id, ...u.liked];
+  (u.likeTs ||= {})[id] = was ? -Date.now() : Date.now();
+  saveUser(); updateNowPlaying(); S.mixes = recommend();
+  if (location.hash.startsWith('#/liked')) render();
+  $$(`.song[data-id="${CSS.escape(id)}"] .heart`).forEach(h => (h.hidden = !liked(id)));
+}
+function createPlaylist(name, ids = []) {
+  const p = { id: 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name.trim() || 'My playlist', songIds: [...new Set(ids)], createdAt: Date.now(), updatedAt: Date.now() };
+  S.user.playlists.push(p); saveUser(); renderSidebar(); return p;
+}
+function addToPlaylist(pid, id) {
+  const p = S.user.playlists.find(x => x.id === pid); if (!p) return;
+  if (!p.songIds.includes(id)) { p.songIds.push(id); p.updatedAt = Date.now(); }
+  saveUser(); toast('Added to ' + p.name);
+}
+
+// ---------------------------------------------------------------- song lists, menus, dialogs
+function songRows(list, { numbered = false, playlistId = null } = {}) {
+  const key = 'l' + Math.random().toString(36).slice(2, 9);
+  S.lists.set(key, list);
+  if (S.lists.size > 40) S.lists.delete(S.lists.keys().next().value);
+  const cur = current()?.id;
+  return `<div class="songs" data-list="${key}" ${playlistId ? `data-playlist="${esc(playlistId)}"` : ''}>` + list.map((s, i) => `
+    <div class="song${s.id === cur ? ' current' : ''}" data-id="${esc(s.id)}" data-i="${i}" ${playlistId ? 'draggable="true"' : ''}>
+      <div class="n">${playlistId ? '<span class="handle" title="Drag to reorder">≡</span>' : numbered ? (s.track || i + 1) : i + 1}</div>
+      <div class="main-col">${numbered ? '' : `<div class="thumb">${art(s.art, s.album)}</div>`}
+        <div style="min-width:0"><div class="st">${esc(s.title)}<span class="heart" ${liked(s.id) ? '' : 'hidden'}>♥</span></div><div class="sa">${esc(s.artist)}</div></div></div>
+      <div class="al">${esc(s.album)}</div>
+      <div class="d">${s.duration ? fmt(s.duration) : ''}</div>
+      <button class="icon more" title="More" aria-label="More options">⋯</button>
+    </div>`).join('') + '</div>';
+}
+
+$('#main').addEventListener('click', e => {
+  const row = e.target.closest('.song');
+  if (row) {
+    const list = S.lists.get(row.closest('.songs').dataset.list) || [];
+    const song = list[+row.dataset.i];
+    if (e.target.closest('.more')) return openSongMenu(song, e, row.closest('.songs').dataset.playlist);
+    if (e.target.closest('.handle')) return;
+    return playList(list, +row.dataset.i);
+  }
+  const act = e.target.closest('[data-act]');
+  if (act) actions[act.dataset.act]?.(act, e);
+});
+$('#main').addEventListener('contextmenu', e => {
+  const row = e.target.closest('.song'); if (!row) return;
+  e.preventDefault();
+  const list = S.lists.get(row.closest('.songs').dataset.list) || [];
+  openSongMenu(list[+row.dataset.i], e, row.closest('.songs').dataset.playlist);
+});
+
+// Drag-to-reorder inside playlists
+let dragFrom = null;
+$('#main').addEventListener('dragstart', e => {
+  const row = e.target.closest('.song[draggable]'); if (!row) return;
+  dragFrom = +row.dataset.i; row.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/x-tunevault', 'song');
+});
+$('#main').addEventListener('dragover', e => {
