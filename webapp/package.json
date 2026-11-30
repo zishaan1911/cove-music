@@ -1,0 +1,6 @@
+{
+  "name": "tunevault-web",
+  "private": true,
+  "type": "module",
+  "description": "TuneVault web app: the player plus a small invite-code gate that streams from Google Drive."
+}
