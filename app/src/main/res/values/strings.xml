@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Cove</string>
+    <string name="downloads_channel">Downloads</string>
+    <string name="widget_description">Now playing, with play/pause and skip</string>
+</resources>
