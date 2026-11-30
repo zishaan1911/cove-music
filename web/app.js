@@ -1384,3 +1384,78 @@ function search() {
   setTimeout(() => { const i = $('#q'); if (i) i.oninput = () => { store.set('q', i.value); clearTimeout(search.t); search.t = setTimeout(render, 180); }; });
   return `<div class="page"><h1>Search</h1><input id="q" class="search-box" placeholder="Songs, albums or artists" value="${esc(q)}" autocomplete="off">${body}</div>`;
 }
+
+function chips(key, options, cur) {
+  return `<div class="chips">${options.map(o => `<button class="pill${o === cur ? ' on' : ''}" data-act="chip" data-key="${key}" data-val="${esc(o)}">${esc(o)}</button>`).join('')}</div>`;
+}
+
+function library(sub = '') {
+  const back = `<a class="back" href="#/library">${IC.back(20)}Library</a>`;
+  if (sub === 'playlists') {
+    return `<div class="page">${back}<h1>Playlists</h1><div class="grid" style="margin-top:20px">${card({ title: 'Liked Songs', sub: `${S.user.liked.length} songs`, artId: null, seed: 'liked', to: 'liked' })
+      .replace(/<div class="ph" style="[^"]*">/, `<div class="ph" style="background:linear-gradient(135deg,#1ed45e,#0e7a6b);color:#fff;display:grid;place-items:center">${IC.heart(56)}`)}
+      ${S.user.playlists.map(p => { const f = S.byId.get(p.songIds[0]); return card({ title: p.name, sub: `${p.songIds.length} songs`, artId: f?.art, seed: p.name, to: 'playlist/' + p.id, list: p.songIds.map(id => S.byId.get(id)).filter(Boolean) }); }).join('')}</div>
+      ${S.user.playlists.length ? '' : '<div class="empty" style="padding-left:0">Make one with "+ New Playlist", or use ⋯ on any song.</div>'}</div>`;
+  }
+  if (sub === 'albums') return `<div class="page">${back}<h1>Albums</h1><div class="grid" style="margin-top:20px">${S.albums.map(albumCard).join('')}</div></div>`;
+  if (sub === 'artists') return `<div class="page">${back}<h1>Artists</h1><div class="grid" style="margin-top:20px">${S.artists.map(artistCard).join('')}</div></div>`;
+  if (sub === 'songs') {
+    const sort = store.get('songSort', 'A–Z');
+    const list = sort === 'Recently Added' ? newestFirst(S.songs) : sort === 'Most Played' ? S.songs.slice().sort((a, b) => (S.user.plays[b.id] || 0) - (S.user.plays[a.id] || 0)) : S.songs.slice().sort((a, b) => a.title.localeCompare(b.title));
+    const key = 'lib' + Date.now(); S.lists.set(key, list);
+    return `<div class="page">${back}<h1>Songs</h1><div class="pills">${pillBtn(IC.play(18), 'Play', 'play-list', `data-list="${key}"`)}${pillBtn(IC.shuffle(18), 'Shuffle', 'shuffle-list', `data-list="${key}"`)}</div>
+      ${chips('songSort', ['A–Z', 'Recently Added', 'Most Played'], sort)}</div>${songRows(list)}`;
+  }
+  const downloaded = 0;
+  const rowLink = (to, icon, label, count) => `<a href="#/${to}"><span class="gi">${icon}</span><span class="gl">${esc(label)}</span>${count != null ? `<span class="gc">${count}</span>` : ''}<span class="chev">${IC.chev(14)}</span></a>`;
+  const newestAlbums = S.albums.slice().sort((a, b) => Math.max(...b.songs.map(s => s.addedAt)) - Math.max(...a.songs.map(s => s.addedAt))).slice(0, 12);
+  return `<div class="page"><div class="home-head"><h1>Library</h1><button class="acct signin" data-act="new-playlist" aria-label="New playlist">${IC.plus(18)}</button></div>
+    <div class="group">
+      ${rowLink('library/playlists', IC.list(22), 'Playlists', S.user.playlists.length)}
+      ${rowLink('library/artists', IC.person(22), 'Artists', S.artists.length)}
+      ${rowLink('library/albums', IC.album(22), 'Albums', S.albums.length)}
+      ${rowLink('library/songs', IC.note(22), 'Songs', S.songs.length)}
+      ${rowLink('liked', IC.heartO(22), 'Liked Songs', S.user.liked.length)}
+    </div>
+    <div class="group" style="margin-top:14px">
+      ${rowLink('stats', IC.chart(22), 'Listening Stats', null)}
+      <a href="#" data-act="playback"><span class="gi">${IC.eq(22)}</span><span class="gl">Playback &amp; Equalizer</span><span class="gc">${Listen.soundName() === 'Off' ? '' : esc(Listen.soundName())}</span><span class="chev">${IC.chev(14)}</span></a>
+      ${Offline.available() ? `<a href="#" data-act="offline"><span class="gi">${IC.download(22)}</span><span class="gl">Songs on This Device</span><span class="gc" id="offline-sum"></span><span class="chev">${IC.chev(14)}</span></a>` : ''}
+    </div>
+    ${newestAlbums.length ? section('Recently Added', `<div class="grid">${newestAlbums.map(albumCard).join('')}</div>`, 'added') : ''}
+    <div class="footnote" style="padding-left:0"><a href="#" data-act="retaste">Change your music taste</a>${S.config.mode === 'web' && !Install.isStandalone() ? ' · <a href="#" data-act="install">Install app</a>' : ''}</div></div>`;
+}
+
+function album(key) {
+  const a = S.albums.find(x => x.key === key);
+  if (!a) return '<div class="empty">This album isn\'t in your library any more.</div>';
+  const years = [...new Set(a.songs.map(s => s.year).filter(Boolean))];
+  return hero({ kind: 'Album', title: a.title, meta: `${a.artist}${years.length ? ' · ' + years[0] : ''} · ${a.songs.length} songs`, artId: a.art, seed: a.title, list: a.songs, numbered: true });
+}
+function artist(name) {
+  const a = S.artists.find(x => x.name === name);
+  if (!a) return '<div class="empty">This artist isn\'t in your library any more.</div>';
+  const albums = S.albums.filter(al => al.songs.some(s => s.artist === name));
+  return hero({ kind: 'Artist', title: a.name, meta: `${a.songs.length} songs`, artId: a.art, seed: a.name, list: a.songs, round: true })
+    + (albums.length ? `<div class="page">${section('Albums', row(albums.map(albumCard)))}</div>` : '');
+}
+function playlist(id) {
+  const p = S.user.playlists.find(x => x.id === id);
+  if (!p) return '<div class="empty">This playlist was deleted.</div>';
+  const list = p.songIds.map(x => S.byId.get(x)).filter(Boolean);
+  return hero({ kind: 'Playlist', title: p.name, meta: `${list.length} songs${list.length > 1 ? ' · drag ≡ to reorder' : ''}`, artId: list.find(s => s.art)?.art, seed: p.name, list, playlistId: p.id,
+    extra: `<button class="pill" data-act="rename-pl" data-id="${esc(p.id)}">Rename</button><button class="pill" data-act="delete-pl" data-id="${esc(p.id)}">Delete</button>` })
+    + (list.length ? '' : '<div class="empty">Add songs with ⋯ → Add to playlist.</div>');
+}
+function mix(id) {
+  const m = S.mixes.find(x => x.id === id);
+  if (!m) return '<div class="empty">This mix has changed. Find today\'s mixes on Home.</div>';
+  return hero({ kind: 'Made for you', title: m.title, meta: m.subtitle, artId: m.art, seed: m.title, list: m.songs,
+    extra: `<button class="pill" data-act="save-list" data-list="{list}" data-name="${esc(m.title)}">Save as playlist</button>` });
+}
+function likedPage() {
+  const list = S.user.liked.map(id => S.byId.get(id)).filter(Boolean);
+  return hero({ kind: 'Playlist', title: 'Liked Songs', meta: `${list.length} songs`, list, liked: true })
+    + (list.length ? '' : '<div class="empty">Songs you like show up here. Tap ♡ in the player or use ⋯ on a song.</div>');
+}
+function added() {
