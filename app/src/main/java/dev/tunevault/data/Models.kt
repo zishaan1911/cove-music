@@ -76,3 +76,55 @@ data class UserData(
     /** When the taste choices (onboarding) last changed, ms. */
     val tasteAt: Long = 0,
 )
+
+data class Album(
+    val key: String,
+    val title: String,
+    val artist: String,
+    val artPath: String?,
+    val songs: List<Song>,
+)
+
+data class Artist(
+    val name: String,
+    val artPath: String?,
+    val songs: List<Song>,
+    val albumCount: Int,
+)
+
+enum class SourceKind { DRIVE, NAVIDROME, GITHUB }
+
+data class SourceConfig(
+    val kind: SourceKind = SourceKind.DRIVE,
+    // GitHub
+    val owner: String = "",
+    val repo: String = "",
+    val branch: String = "main",
+    val folder: String = "",
+    val token: String = "",
+    // Navidrome (Subsonic API). The password itself is never stored: only md5(password + salt).
+    val serverUrl: String = "",
+    val username: String = "",
+    val ndToken: String = "",
+    val ndSalt: String = "",
+) {
+    val isConfigured: Boolean
+        get() = when (kind) {
+            SourceKind.DRIVE -> Drive.available
+            SourceKind.GITHUB -> owner.isNotBlank() && repo.isNotBlank()
+            SourceKind.NAVIDROME -> serverUrl.isNotBlank() && username.isNotBlank() && ndToken.isNotBlank()
+        }
+    val label: String
+        get() = when (kind) {
+            SourceKind.DRIVE -> "Google Drive"
+            SourceKind.GITHUB -> "$owner/$repo"
+            SourceKind.NAVIDROME -> serverUrl.removePrefix("https://").removePrefix("http://").substringBefore('/')
+        }
+}
+
+sealed interface SyncState {
+    data object Idle : SyncState
+    data object Loading : SyncState
+    data class Done(val count: Int, val warning: String? = null) : SyncState
+    data class Error(val message: String) : SyncState
+}
