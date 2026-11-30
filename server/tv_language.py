@@ -140,3 +140,75 @@ def _english(word: str) -> bool:
             return True
     return False
 
+
+def detect(title: str, artist: str = "", album: str = "", genre: str = "", tag: str = "", weak: bool = True,
+           lyrics_lang: str = "") -> str:
+    if lyrics_lang:
+        return lyrics_lang
+    tag = (tag or "").strip().lower()
+    tag = ISO.get(tag) or (tag.title() if tag.title() in ISO.values() else "")
+
+    # Writing system: title first, then album, then artist.
+    for text in (title, album, artist):
+        counts: dict[str, int] = {}
+        for ch in text or "":
+            cp = ord(ch)
+            for lo, hi, lang in SCRIPTS:
+                if lo <= cp <= hi:
+                    counts[lang] = counts.get(lang, 0) + 1
+                    break
+        if counts:
+            lang = max(counts, key=counts.get)
+            if lang == "Arabic" and any(c in URDU_LETTERS for c in text):
+                return "Urdu"
+            if lang == "Chinese" and any(0x3040 <= ord(c) <= 0x30FF for c in text):
+                return "Japanese"
+            return lang
+
+    g = (genre or "").lower()
+    for pattern, lang in GENRES:
+        if re.search(pattern, g):
+            return lang
+    if tag and tag != "English":
+        return tag
+
+    joined = " ".join(x for x in (title, album) if x)
+    if SPANISH_HINTS.search(joined):
+        return "Spanish"
+    if PORTUGUESE_HINTS.search(joined):
+        return "Portuguese"
+
+    words = _tokens(title) * 2 + _tokens(album)  # the title counts double
+    if not words:
+        return ""
+    hindi = sum(w in HINDI_WORDS for w in words)
+    punjabi = sum(w in PUNJABI_WORDS for w in words)
+    english = sum(_english(w) for w in words)
+    if hindi + punjabi > english and hindi + punjabi >= 2:
+        return "Punjabi" if punjabi >= 2 and punjabi * 2 >= hindi else "Hindi"
+    if FRENCH_HINTS.search(joined) and english == 0:
+        return "French"
+    if english >= 2 and english > hindi:
+        return "English"
+    if weak and hindi == 0 and punjabi == 0 and (tag == "English" or WESTERN_GENRES.search(g)):
+        return "English"
+    return ""
+
+
+def label_all(songs: list[dict]) -> None:
+    """
+    (Re)labels every song's "lang" in a library index, using the whole library for context:
+    strong clues first, then album/artist majority, and only then the weak "Western genre → English" hint.
+    Songs with "langManual" set are left alone.
+    """
+    auto = [s for s in songs if not s.get("langManual")]
+    for s in auto:
+        s["lang"] = detect(s.get("title", ""), s.get("artist", ""), s.get("album", ""), s.get("genre", ""),
+                           s.get("langTag", ""), weak=False, lyrics_lang=s.get("lyricsLang", ""))
+    fill_gaps(songs)
+    for s in auto:
+        if not s.get("lang"):
+            s["lang"] = detect(s.get("title", ""), s.get("artist", ""), s.get("album", ""), s.get("genre", ""),
+                               s.get("langTag", ""), weak=True, lyrics_lang=s.get("lyricsLang", ""))
+    fill_gaps(songs)
+
