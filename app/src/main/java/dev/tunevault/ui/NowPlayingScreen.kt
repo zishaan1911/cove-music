@@ -247,3 +247,90 @@ private fun androidx.compose.foundation.layout.ColumnScope.LyricsLayout(
         ToggleGlyph(Icons.AutoMirrored.Filled.QueueMusic, "Up Next", false, onQueue)
     }
 }
+
+/** Large left-aligned lyrics. Synced lines follow the music: current line bright, others quieter; tap a line to jump. */
+@Composable
+private fun LyricsBody(song: Song?, modifier: Modifier) {
+    val app = rememberApp()
+    val ctx = LocalContext.current
+    val user by app.library.user.collectAsStateWithLifecycle()
+    var lyrics by remember(song?.id) { mutableStateOf<Lyrics?>(null) }
+    var loading by remember(song?.id) { mutableStateOf(true) }
+    LaunchedEffect(song?.id, user.onlineLyrics) {
+        loading = true
+        lyrics = song?.let { LyricsRepository.load(ctx, it, user.onlineLyrics) }
+        loading = false
+    }
+    val big = MaterialTheme.typography.headlineMedium.copy(fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold)
+    Box(modifier) {
+        val l = lyrics
+        when {
+            loading -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp), color = Color.White)
+            l == null -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("No lyrics for this song", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                if (!user.onlineLyrics) {
+                    Text(
+                        "You can look them up online. This sends the song's title and artist to LRCLIB, a free lyrics service.",
+                        color = White62, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp),
+                    )
+                    TextButton(onClick = { LyricsRepository.clearMisses(); app.library.setOnlineLyrics(true) }) { Text("Look up online", color = Color.White) }
+                }
+            }
+            l.synced -> {
+                val list = rememberLazyListState()
+                var pos by remember { mutableLongStateOf(0L) }
+                LaunchedEffect(l) { while (true) { pos = app.player.positionNow(); delay(200) } }
+                val current = l.lines.indexOfLast { it.timeMs <= pos + 150 }
+                LaunchedEffect(current) { if (current >= 0) list.animateScrollToItem((current - 1).coerceAtLeast(0)) }
+                LazyColumn(state = list, contentPadding = PaddingValues(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxSize()) {
+                    itemsIndexed(l.lines) { i, line ->
+                        Text(
+                            line.text.ifBlank { "♪" }, style = big,
+                            color = when { i == current -> Color.White; i < current -> Color.White.copy(alpha = 0.34f); else -> Color.White.copy(alpha = 0.5f) },
+                            modifier = Modifier.fillMaxWidth().clickable { app.player.seekTo(line.timeMs) },
+                        )
+                    }
+                    item { Text(l.source, color = White62, style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+            else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 20.dp)) {
+                Text(l.plain, color = Color.White, style = MaterialTheme.typography.titleMedium.copy(lineHeight = 28.sp))
+                Text(l.source, color = White62, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 16.dp))
+            }
+        }
+    }
+}
+
+/** Thin progress bar you can tap or drag; it thickens while held, like pressing on a real control. */
+@Composable
+private fun ScrubBar(state: PlayerUiState, slim: Boolean = false, onSeek: (Long) -> Unit) {
+    val duration = state.durationMs.coerceAtLeast(1)
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val fraction = dragging ?: (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+    val thickness by animateDpAsState(if (dragging != null) 12.dp else if (slim) 5.dp else 7.dp, label = "scrub")
+    Column {
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().height(28.dp)
+                .pointerInput(duration) {
+                    detectTapGestures { o -> onSeek(((o.x / size.width).coerceIn(0f, 1f) * duration).toLong()) }
+                }
+                .pointerInput(duration) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { o -> dragging = (o.x / size.width).coerceIn(0f, 1f) },
+                        onDragEnd = { dragging?.let { onSeek((it * duration).toLong()) }; dragging = null },
+                        onDragCancel = { dragging = null },
+                    ) { change, _ -> dragging = (change.position.x / size.width).coerceIn(0f, 1f) }
+                },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(Modifier.fillMaxWidth().height(thickness).clip(CircleShape).background(Color.White.copy(alpha = 0.24f))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Color.White.copy(alpha = 0.9f)))
+            }
+        }
+        Row(Modifier.fillMaxWidth()) {
+            Text(formatTime((fraction * duration).toLong()), color = White62, style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.weight(1f))
+            Text(if (state.durationMs > 0) "−" + formatTime(state.durationMs - (fraction * duration).toLong()) else "--:--", color = White62, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
