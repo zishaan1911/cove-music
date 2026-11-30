@@ -288,3 +288,21 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = session?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) stopSelf()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        releaseFx()
+        session?.player?.let { NowPlayingWidget.update(this, it.mediaMetadata.title?.toString(), it.mediaMetadata.artist?.toString(), false, widgetArt) }
+        session?.run {
+            player.release()
+            release()
+        }
+        session = null
+        super.onDestroy()
+    }
+}
