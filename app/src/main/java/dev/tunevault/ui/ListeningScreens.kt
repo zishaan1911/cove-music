@@ -90,7 +90,7 @@ fun PlaybackSection() {
     val nav = LocalNav.current
     val s by app.playback.settings.collectAsStateWithLifecycle()
     Text("Playback", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
-    Text("Fade between songs", style = MaterialTheme.typography.bodyMedium)
+    Text("Crossfade", style = MaterialTheme.typography.bodyMedium)
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         val options = listOf(0 to "Off", 3 to "3 s", 6 to "6 s", 10 to "10 s")
         options.forEachIndexed { i, (sec, label) ->
@@ -102,7 +102,7 @@ fun PlaybackSection() {
         }
     }
     Text(
-        "The song fades out as it ends and the next one fades in. Songs follow straight on with no gap either way.",
+        "Songs overlap: the next one fades in while this one fades out. Off plays them back to back with no gap.",
         style = MaterialTheme.typography.bodySmall, color = Tv.secondary,
     )
     GroupedList {
