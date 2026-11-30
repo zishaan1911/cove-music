@@ -1767,3 +1767,76 @@ function showOnboarding(again = false) {
   };
   draw();
 }
+
+// ---------------------------------------------------------------- "Add to Home Screen" prompt (phones, web app only)
+const Install = {
+  deferred: null, // Android/Chrome's install event, saved for our own button
+  isStandalone: () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
+  isIOS: () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+  isIOSSafari() {
+    const ua = navigator.userAgent;
+    return this.isIOS() && /safari/i.test(ua) && !/crios|fxios|edgios|opios|gsa\/|fban|fbav|instagram|line\/|whatsapp|snapchat|twitter/i.test(ua);
+  },
+  isPhone: () => matchMedia('(max-width: 760px)').matches || /android|iphone|ipod/i.test(navigator.userAgent),
+  snoozed: () => Date.now() < store.get('installSnooze', 0),
+
+  show(force = false) {
+    if (S.config.mode !== 'web' || this.isStandalone()) return;
+    if (!force && (!this.isPhone() || this.snoozed())) return;
+    const b = $('#install');
+    let body;
+    if (this.deferred) {
+      body = `<div class="ins-text"><strong>Install Cove</strong><span>Get it on your home screen, full screen, like a real app.</span></div>
+        <button class="btn primary" data-ins="go">Install</button>`;
+    } else if (this.isIOSSafari()) {
+      body = `<div class="ins-text"><strong>Add Cove to your Home Screen</strong>
+        <span>1. Tap <b class="ins-share" aria-label="Share">⬆︎</b> <b>Share</b> (on newer iPhones it's under <b>•••</b>)<br>2. Choose <b>Add to Home Screen</b></span></div>`;
+    } else if (this.isIOS()) {
+      body = `<div class="ins-text"><strong>Open in Safari to install</strong><span>Only Safari can add Cove to your Home Screen. Use "Open in Safari" (or copy the link into Safari).</span></div>`;
+    } else if (/android/i.test(navigator.userAgent)) {
+      body = `<div class="ins-text"><strong>Install Cove</strong><span>Open your browser's ⋮ menu and choose <b>Add to Home screen</b> or <b>Install app</b>.</span></div>`;
+    } else if (force) {
+      body = `<div class="ins-text"><strong>Install Cove</strong><span>Use your browser's menu: <b>Install Cove</b> or <b>Apps → Install this site as an app</b>.</span></div>`;
+    } else return;
+    b.innerHTML = `<div class="ins-icon"><img src="icon-192.png" alt=""></div>${body}<button class="icon ins-x" data-ins="close" aria-label="Not now" title="Not now">✕</button>`;
+    b.hidden = false;
+    b.onclick = async e => {
+      const a = e.target.closest('[data-ins]')?.dataset.ins;
+      if (a === 'close') { b.hidden = true; store.set('installSnooze', Date.now() + 7 * 86400000); }
+      if (a === 'go' && this.deferred) {
+        this.deferred.prompt();
+        const choice = await this.deferred.userChoice.catch(() => null);
+        this.deferred = null; b.hidden = true;
+        if (choice?.outcome === 'accepted') toast('Cove is on your home screen');
+      }
+    };
+  },
+};
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); Install.deferred = e; Install.show(); });
+addEventListener('appinstalled', () => { $('#install').hidden = true; });
+
+// ---------------------------------------------------------------- sign-in screen (web version)
+// Listening needs a Google sign-in. Shown before anything else loads.
+function showGate() {
+  const g = $('#gate'); if (!g.hidden) return;
+  document.body.classList.add('gated');
+  g.hidden = false;
+  // A slowly drifting wall of album covers behind the sign-in panel. Colour meshes until real covers arrive.
+  const ROWS = 5, PER = 12;
+  const rows = [...Array(ROWS)].map((_, r) => {
+    const tiles = [...Array(PER)].map((_, i) => `<div class="wt" style="${mesh('w' + r + '-' + i)}"></div>`).join('');
+    return `<div class="wall-row${r % 2 ? ' rev' : ''}" style="animation-duration:${70 + r * 12}s">${tiles}${tiles}</div>`;
+  }).join('');
+  g.innerHTML = `<div class="gate-bg" aria-hidden="true"><div class="gate-wall">${rows}</div><div class="gate-shade"></div></div>
+    <section class="gate-panel" aria-labelledby="gate-title">
+      <div class="gate-brand"><img src="icon.svg" alt=""><span>cove</span></div>
+      <h1 id="gate-title">Your music.<br><span>No ads. Ever.</span></h1>
+      <div id="gate-btn" class="gate-btn"></div>
+      <div id="gate-err" class="gate-err" role="alert"></div>
+      <p class="gate-fine">Shares your name, email and photo. The library owner can see what you play.</p>
+    </section>`;
+  loadShowcase();
+  if (!S.config.googleClientId) { $('#gate-err').textContent = 'Sign-in isn\'t available right now. Try again later.'; return; }
+  const dark = !matchMedia('(prefers-color-scheme: light)').matches;
+  Account.renderButton($('#gate-btn'), { theme: dark ? 'outline' : 'filled_black', width: 320 });
+}
