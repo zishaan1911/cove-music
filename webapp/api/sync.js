@@ -1,8 +1,10 @@
 import { getJSON, merge, readBody, sessionUser, setJSON } from './_store.js';
+import together from './_together.js';
 
 // GET  -> {data}            the signed-in person's synced library data
 // PUT  {data} -> {data}     merge this device's data in, return the combined result
 export default async function handler(req, res) {
+  if (req.query?.tg) return together(req, res); // listen together, sharing this function
   res.setHeader('cache-control', 'no-store');
   const user = await sessionUser(req).catch(() => null);
   if (!user) return res.status(401).json({ error: 'not signed in' });

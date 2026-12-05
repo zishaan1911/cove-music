@@ -1,6 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "rewrites": [{ "source": "/moment", "destination": "/index.html" }],
+  "rewrites": [
+    { "source": "/moment", "destination": "/index.html" },
+    { "source": "/api/together", "destination": "/api/sync?tg=1" }
+  ],
   "functions": {
     "api/**/*.js": {
       "maxDuration": 30

@@ -1,3 +1,4 @@
+// Served at /api/together (a rewrite to /api/sync?tg=1: the Hobby plan allows 12 functions).
 // Listen together: everyone in a session hears the same song at the same moment.
 // The session is one small record (the queue, which song, playing or paused, and where in the song at what
 // server time); each device checks in every few seconds and lines itself up with it.
