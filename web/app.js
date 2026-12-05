@@ -521,7 +521,9 @@ function biquadDb(type, f0, gain, f, fs = 48000) {
 const eqType = i => i === 0 ? 'lowshelf' : i === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking';
 function eqResponse(gains, preamp, f) { return preamp + gains.reduce((t, g, i) => t + (g ? biquadDb(eqType(i), EQ_FREQS[i], g, f) : 0), 0); }
 
-const IOS_DEVICE = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const IOS_DEVICE = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+// Tell iPhone this is music playback (Safari 17+): keeps playing with the screen locked or the silent switch on.
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* older Safari */ }
 const Listen = {
   prefs: (() => {
     const p = Object.assign({ fade: 0, eqPreset: 'Flat', eqGains: null, eqPreamp: 0, eqLimiter: true, eqOn: null, eqCustom: {}, boost: 0 }, store.get('playback', {}));
@@ -557,7 +559,10 @@ const Listen = {
       const gain = ctx.createGain(); // sleep-timer fade, for everything
       gain.connect(ctx.destination);
       this.graph = { ctx, src, fade, pre, bands, boost, lim, gain, wired: '' };
-      audio.addEventListener('play', () => ctx.state === 'suspended' && ctx.resume());
+      const wake = () => { if (ctx.state !== 'running' && !audio.paused) ctx.resume().catch(() => {}); };
+      audio.addEventListener('play', wake);
+      ctx.addEventListener('statechange', wake);
+      document.addEventListener('visibilitychange', wake);
       if (this.tail.el) this.graphTail();
     } catch { this.graph = null; }
   },
@@ -646,8 +651,8 @@ const Listen = {
     const fade = this.prefs.fade, d = this.endAt(), t = audio.currentTime;
     this.gapless(t, d);
     const hasNext = S.pos + 1 < S.order.length || S.repeat === 1;
-    // iPhone can't change volume from code, so it only crossfades through the equalizer's gain stages.
-    const canCross = fade > 0 && hasNext && S.repeat !== 2 && !this.sleep.endOfSong && (!IOS_DEVICE || this.graph);
+    // iPhone plays only one audio player at a time, so it fades out and in instead of overlapping.
+    const canCross = fade > 0 && hasNext && S.repeat !== 2 && !this.sleep.endOfSong && !IOS_DEVICE;
     let vMain = 1;
     if (fade > 0 && isFinite(d) && d > fade * 3) {
       const fadeIn = this.autoStarted ? (t - (current()?.lead || 0)) / fade : 1;
@@ -896,7 +901,7 @@ function statsPage(periodArg = '') {
   const ev = S.user.history.filter(e => e.at >= from / 1000).map(e => [S.byId.get(e.id), e.at]).filter(([s]) => s);
   const count = f => { const m = new Map(); for (const x of ev) for (const k of [f(x)].flat()) if (k) m.set(k, (m.get(k) || 0) + 1); return [...m].sort((a, b) => b[1] - a[1]); };
   const tabs = `<div class="chips">${[['month', 'This Month'], ['year', 'This Year'], ['all', 'All Time']].map(([k, l]) => `<a class="pill${k === period ? ' on' : ''}" href="#/stats/${k}" style="display:inline-flex;align-items:center">${l}</a>`).join('')}</div>`;
-  const head = `<div class="page"><a class="back" href="#/library">${IC.back(20)}Library</a><h1>Listening Stats</h1>${tabs}`;
+  const head = `<div class="page"><a class="back" href="#/library" data-act="nav-back" data-to="library">${IC.back(20)}Back</a><h1>Listening Stats</h1>${tabs}`;
   if (!ev.length) return head + `<div class="empty" style="padding-left:0">Nothing played ${period === 'all' ? 'yet' : period === 'month' ? 'this month' : 'this year'}. Stats build up as you listen.</div></div>`;
   const songs = count(([s]) => s.id), artists = count(([s]) => s.artists), genres = count(([s]) => s.genre);
   const minutes = Math.round(ev.reduce((t, [s]) => t + (s.duration || 210), 0) / 60);
@@ -1364,7 +1369,16 @@ function fillRange(el) { if (el) el.style.setProperty('--fill', `${(el.value - e
 function openNow() {
   if (!current()) return;
   const n = $('#now'); n.hidden = false;
-  n.onclick = e => { if (e.target === n || e.target.closest('[data-close-now]')) closeNow(); };
+  n.onclick = e => {
+    const link = e.target.closest('a[href^="#/"]');
+    if (link) {
+      e.preventDefault();
+      const go = () => { location.hash = link.getAttribute('href'); };
+      if (history.state?.overlay === 'now') addEventListener('popstate', () => setTimeout(go, 0), { once: true }); else setTimeout(go, 0);
+      closeNow(); return;
+    }
+    if (e.target === n || e.target.closest('[data-close-now]')) closeNow();
+  };
   renderNow();
 }
 function closeNow() { $('#now').hidden = true; $('#now').innerHTML = ''; }
@@ -1443,7 +1457,57 @@ const actions = {
   'playback': (el, e) => { e.preventDefault(); openPlaybackSettings(); },
   'offline': (el, e) => { e.preventDefault(); openOffline(); },
   'new-playlist': () => $('#new-playlist').click(),
+  'nav-back': (el, e) => { e.preventDefault(); Nav.back(el.dataset.to || 'home'); },
 };
+
+// ---------------------------------------------------------------- back, and where you were on each page
+// Every page visit is its own history entry (with how deep into the app it is), so the back button, the
+// iPhone back swipe and Android's back gesture all return to the page you came from, at the same scroll spot.
+const TABS = new Set(['', 'home', 'search', 'library', 'upload', 'manage', 'requests', 'people']);
+const Nav = {
+  cur: null, depth: 1, fresh: true, scroll: {},
+  // Called on every page change, before drawing it.
+  enter() {
+    const st = history.state;
+    if (st && st.page != null) { this.fresh = false; }
+    else {
+      history.replaceState({ page: Date.now() + Math.random(), depth: this.cur == null ? 1 : this.depth + 1 }, '');
+      this.fresh = true;
+    }
+    this.cur = history.state.page; this.depth = history.state.depth;
+  },
+  restore(main) { main.scrollTop = this.fresh ? 0 : (this.scroll[this.cur] || 0); this.fresh = false; },
+  back(fallback) {
+    if ((history.state?.depth || 1) > 1) history.back();
+    else { this.cur = null; location.replace('#/' + fallback); } // opened straight onto this page: go up instead
+  },
+};
+$('#main').addEventListener('scroll', () => { if (Nav.cur != null) Nav.scroll[Nav.cur] = $('#main').scrollTop; }, { passive: true });
+
+// Now Playing, dialogs and the queue/lyrics panel each add a history entry while open, so back closes them
+// instead of leaving the page underneath.
+const Overlays = {
+  sel: { now: '#now', modal: '#modal', panel: '#panel' },
+  close: { now: () => closeNow(), modal: () => { $('#modal').hidden = true; }, panel: () => S.panel && togglePanel(S.panel) },
+  init() {
+    for (const [name, sel] of Object.entries(this.sel)) {
+      const el = $(sel); let open = !el.hidden;
+      new MutationObserver(() => {
+        if (open === !el.hidden) return;
+        open = !el.hidden;
+        if (open) history.pushState({ ...(history.state || {}), overlay: name }, '');
+        // Closed by a tap: drop its entry, unless the tap also went to another page (that page's entry is on top now).
+        else setTimeout(() => { if (el.hidden && history.state?.overlay === name) history.back(); }, 0);
+      }).observe(el, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    addEventListener('popstate', () => {
+      const top = history.state?.overlay;
+      for (const [name, sel] of Object.entries(this.sel)) if (!$(sel).hidden && name !== top) this.close[name]();
+      if (top && $(this.sel[top]).hidden) history.back(); // an entry left by something already closed: skip it
+    });
+  },
+};
+Overlays.init();
 
 function card({ title, sub, artId, seed, to, list, round = false, mix = false }) {
   const key = list ? 'c' + Math.random().toString(36).slice(2, 9) : null;
@@ -1478,13 +1542,19 @@ function hero({ kind, title, meta, artId, seed, list, round = false, extra = '',
 function render() {
   const [route, ...rest] = (location.hash.replace(/^#\/?/, '') || 'home').split('/');
   const arg = decodeURIComponent(rest.join('/'));
+  if (Nav.cur == null || history.state?.page !== Nav.cur) Nav.enter();
   if (route === 'together') { history.replaceState(null, '', location.pathname + '#/home'); setTimeout(() => Together.open(arg), 0); return render(); }
   $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === route));
   const main = $('#main');
   const pages = { home, search, library, album, artist, playlist, mix, liked: likedPage, added, top: topPage, upload, all: allPage, stats: statsPage, requests: requestsPage, people: peoplePage, manage: managePage };
   main.innerHTML = (pages[route] || home)(arg);
+  // Pages inside the app (an album, an artist, a playlist...) get a back button if they don't have one.
+  if (!TABS.has(route) && pages[route] && !main.querySelector('.back')) {
+    const page = main.querySelector('.page') || main;
+    page.insertAdjacentHTML('afterbegin', `<a class="back" href="#/home" data-act="nav-back" data-to="${route === 'liked' ? 'library' : 'home'}">${IC.back(20)}Back</a>`);
+  }
   $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === (route === 'liked' ? 'library' : route)));
-  main.scrollTop = 0;
+  Nav.restore(main);
   if (route === 'search') { const i = $('#q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
   if (route === 'upload') bindUpload();
   if (route === 'manage') bindManage();
@@ -1531,7 +1601,7 @@ function chips(key, options, cur) {
 }
 
 function library(sub = '') {
-  const back = `<a class="back" href="#/library">${IC.back(20)}Library</a>`;
+  const back = `<a class="back" href="#/library" data-act="nav-back" data-to="library">${IC.back(20)}Back</a>`;
   if (sub === 'playlists') {
     return `<div class="page">${back}<h1>Playlists</h1><div class="grid" style="margin-top:20px">${card({ title: 'Liked Songs', sub: `${S.user.liked.length} songs`, artId: null, seed: 'liked', to: 'liked' })
       .replace(/<div class="ph" style="[^"]*">/, `<div class="ph" style="background:linear-gradient(135deg,#1ed45e,#0e7a6b);color:#fff;display:grid;place-items:center">${IC.heart(56)}`)}
